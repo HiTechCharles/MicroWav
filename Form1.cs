@@ -1,0 +1,1383 @@
+using System.ComponentModel;
+using System.Speech.Synthesis;
+using System.Xml.Linq;
+using NAudio.Wave;
+
+
+namespace MicroWAV;
+
+public partial class Form1 : Form
+{
+    #region Fields and Constants
+    private readonly List<string> playlist = new();
+    private int currentTrackIndex = -1;
+    private const string DragDropPrompt = "Drag and drop files or folders here";
+    private const string StoppedText = "Stopped";
+    private static readonly string AppDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "MicroWAV");
+    private static readonly string OptionsFile = Path.Combine(AppDirectory, "options.txt");
+    private static readonly string FavoritesFilePath = Path.Combine(AppDirectory, "favorites.txt");
+    private static readonly string[] AudioExtensions = { ".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".wma" };
+
+    // Audio playback fields
+    private IWavePlayer waveOutDevice;
+    private AudioFileReader audioFileReader;
+    private ISampleProvider sampleProvider;
+    private readonly System.Windows.Forms.Timer progressTimer;
+    private bool isPlaying = false;
+    private bool isPaused = false;
+    private bool isMuted = false;
+    private float volumeBeforeMute = 1.0f;
+
+    // Crossfade fields
+    private IWavePlayer crossfadeDevice;
+    private AudioFileReader crossfadeReader;
+    private ISampleProvider crossfadeSampleProvider;
+    private bool isCrossfading = false;
+    private int crossfadeDurationSeconds = 3;
+    private float crossfadePlaybackRate = 1.0f;
+
+    // Speech synthesis
+    private readonly SpeechSynthesizer speechSynthesizer;
+    #endregion
+
+    #region Constructor
+    public Form1()
+    {
+        InitializeComponent();
+
+        // Initialize audio components
+        waveOutDevice = new WaveOutEvent();
+
+        progressTimer = new System.Windows.Forms.Timer
+        {
+            Interval = 100 // Update every 100ms
+        };
+        progressTimer.Tick += ProgressTimer_Tick;
+
+        speechSynthesizer = new SpeechSynthesizer
+        {
+            Volume = 100,
+            Rate = 3
+        };
+
+        ApplyDarkMode();
+        LoadOptions();
+        LoadFavorites();
+        PopulateFavoritesMenu();
+    }
+
+    private void SaveOptions()
+    {
+        try
+        {
+            string directory = Path.GetDirectoryName(OptionsFile);
+            if (!Directory.Exists(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            using var writer = new StreamWriter(OptionsFile);
+            writer.WriteLine(speakTrackNToolStripMenuItem.Checked);
+            writer.WriteLine(crossfadeDurationSeconds);
+        }
+        catch (Exception ex)
+        {
+            ShowError($"Error saving options: {ex.Message}", "Save Error");
+        }
+    }
+
+    private void LoadOptions()
+    {
+        if (File.Exists(OptionsFile))
+        {
+            try
+            {
+                var lines = File.ReadAllLines(OptionsFile);
+                if (lines.Length > 0 && bool.TryParse(lines[0], out bool speakTrackName))
+                {
+                    speakTrackNToolStripMenuItem.Checked = speakTrackName;
+                }
+                if (lines.Length > 1 && int.TryParse(lines[1], out int crossfade))
+                {
+                    crossfadeDurationSeconds = Math.Max(0, Math.Min(10, crossfade));
+                    if (this.Controls.Find("numericUpDownCrossfade", true).FirstOrDefault() is NumericUpDown numCrossfade)
+                    {
+                        numCrossfade.Value = crossfadeDurationSeconds;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowError($"Error loading options: {ex.Message}", "Load Error");
+            }
+        }
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        SaveOptions();
+        SaveFavorites();
+        CleanupAudio();
+        CleanupCrossfadeAudio();
+        progressTimer?.Dispose();
+        speechSynthesizer?.Dispose();
+    }
+    #endregion
+
+    #region Audio Playback
+    private void PlayTrack(string filePath)
+    {
+        try
+        {
+            CleanupAudio();
+
+            waveOutDevice = new WaveOutEvent();
+            audioFileReader = new AudioFileReader(filePath);
+            sampleProvider = audioFileReader;
+
+            waveOutDevice.PlaybackStopped += OnPlaybackStopped;
+
+            waveOutDevice.Init(sampleProvider);
+
+            // Apply current volume
+            if (this.Controls.Find("trackBarVolume", true).FirstOrDefault() is TrackBar trackBar)
+            {
+                audioFileReader.Volume = trackBar.Value / 100f;
+            }
+
+            waveOutDevice.Play();
+            isPlaying = true;
+            isPaused = false;
+
+            // Update UI
+            lblCurrentTrack.Text = Path.GetFileName(filePath);
+
+            if (this.Controls.Find("progressBarPosition", true).FirstOrDefault() is ProgressBar progressBar)
+            {
+                progressBar.Maximum = (int)audioFileReader.TotalTime.TotalSeconds;
+                progressBar.Value = 0;
+            }
+
+            progressTimer.Start();
+
+            // Announce track if enabled
+            if (speakTrackNToolStripMenuItem.Checked)
+            {
+                AnnounceTrack(filePath);
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowError($"Error playing file: {ex.Message}", "Playback Error");
+            CleanupAudio();
+        }
+    }
+
+    private void OnPlaybackStopped(object sender, StoppedEventArgs e)
+    {
+        if (isCrossfading)
+        {
+            // The main track finished during crossfade, cleanup
+            isCrossfading = false;
+            if (InvokeRequired)
+            {
+                Invoke(new Action(() =>
+                {
+                    CleanupAudio();
+                    PromoteCrossfadeToMain();
+                }));
+            }
+            else
+            {
+                CleanupAudio();
+                PromoteCrossfadeToMain();
+            }
+            return;
+        }
+
+        progressTimer.Stop();
+
+        if (isPlaying && !isPaused)
+        {
+            // Track finished naturally, play next
+            if (InvokeRequired)
+            {
+                Invoke(new Action(() => PlayNextTrack()));
+            }
+            else
+            {
+                PlayNextTrack();
+            }
+        }
+        else
+        {
+            // Track finished while paused - clean up the stale audio resources
+            if (InvokeRequired)
+            {
+                Invoke(new Action(() => CleanupAudio()));
+            }
+            else
+            {
+                CleanupAudio();
+            }
+        }
+
+        isPlaying = false;
+    }
+
+    private void PlayNextTrack()
+    {
+        if (currentTrackIndex < playlist.Count - 1)
+        {
+            currentTrackIndex++;
+            listBoxPlaylist.SelectedIndex = currentTrackIndex;
+            PlayTrack(playlist[currentTrackIndex]);
+        }
+        else
+        {
+            // End of playlist
+            isPlaying = false;
+            lblCurrentTrack.Text = StoppedText;
+
+            if (this.Controls.Find("progressBarPosition", true).FirstOrDefault() is ProgressBar progressBar)
+            {
+                progressBar.Value = 0;
+            }
+        }
+    }
+
+    private void CleanupAudio()
+    {
+        progressTimer?.Stop();
+
+        if (waveOutDevice != null)
+        {
+            waveOutDevice.PlaybackStopped -= OnPlaybackStopped;
+            waveOutDevice.Stop();
+            waveOutDevice.Dispose();
+            waveOutDevice = null;
+        }
+
+        if (audioFileReader != null)
+        {
+            audioFileReader.Dispose();
+            audioFileReader = null;
+        }
+
+        sampleProvider = null;
+        isPlaying = false;
+        isPaused = false;
+    }
+
+    private void CleanupCrossfadeAudio()
+    {
+        if (crossfadeDevice != null)
+        {
+            crossfadeDevice.Stop();
+            crossfadeDevice.Dispose();
+            crossfadeDevice = null;
+        }
+
+        if (crossfadeReader != null)
+        {
+            crossfadeReader.Dispose();
+            crossfadeReader = null;
+        }
+
+        crossfadeSampleProvider = null;
+    }
+
+    private void PromoteCrossfadeToMain()
+    {
+        // Move crossfade track to main playback
+        waveOutDevice = crossfadeDevice;
+        audioFileReader = crossfadeReader;
+        sampleProvider = crossfadeSampleProvider;
+
+        crossfadeDevice = null;
+        crossfadeReader = null;
+        crossfadeSampleProvider = null;
+
+        if (waveOutDevice != null)
+        {
+            waveOutDevice.PlaybackStopped += OnPlaybackStopped;
+            isPlaying = true;
+            progressTimer.Start();
+            
+            // Update track index and UI
+            currentTrackIndex++;
+            if (currentTrackIndex < playlist.Count)
+            {
+                lblCurrentTrack.Text = Path.GetFileName(playlist[currentTrackIndex]);
+                listBoxPlaylist.SelectedIndex = currentTrackIndex;
+                
+                // Announce track if enabled
+                if (speakTrackNToolStripMenuItem.Checked)
+                {
+                    AnnounceTrack(playlist[currentTrackIndex]);
+                }
+            }
+        }
+    }
+
+    private void StopPlayback()
+    {
+        CleanupAudio();
+        CleanupCrossfadeAudio();
+        isCrossfading = false;
+
+        if (this.Controls.Find("progressBarPosition", true).FirstOrDefault() is ProgressBar progressBar)
+        {
+            progressBar.Value = 0;
+        }
+    }
+
+    private void ProgressTimer_Tick(object sender, EventArgs e)
+    {
+        if (audioFileReader != null && waveOutDevice != null && isPlaying)
+        {
+            if (this.Controls.Find("progressBarPosition", true).FirstOrDefault() is ProgressBar progressBar)
+            {
+                int currentSeconds = (int)audioFileReader.CurrentTime.TotalSeconds;
+                if (currentSeconds <= progressBar.Maximum)
+                {
+                    progressBar.Value = currentSeconds;
+                }
+
+                // Update track time display in labels only
+                TimeSpan current = audioFileReader.CurrentTime;
+                TimeSpan total = audioFileReader.TotalTime;
+
+                lblTimeElapsed.Text = current.ToString(@"mm\:ss");
+                lblTimeRemaining.Text = (total - current).ToString(@"mm\:ss");
+
+                // Check if we should start crossfade
+                if (crossfadeDurationSeconds > 0 && !isCrossfading && currentTrackIndex < playlist.Count - 1)
+                {
+                    double timeRemaining = (total - current).TotalSeconds;
+                    if (timeRemaining <= crossfadeDurationSeconds && timeRemaining > 0)
+                    {
+                        StartCrossfade();
+                    }
+                }
+            }
+        }
+
+        // Handle crossfade volume changes
+        if (isCrossfading && audioFileReader != null && crossfadeReader != null)
+        {
+            double timeRemaining = (audioFileReader.TotalTime - audioFileReader.CurrentTime).TotalSeconds;
+            if (timeRemaining > 0 && timeRemaining <= crossfadeDurationSeconds)
+            {
+                // Calculate fade amounts
+                float fadeOutAmount = (float)(timeRemaining / crossfadeDurationSeconds);
+                float fadeInAmount = 1.0f - fadeOutAmount;
+
+                // Get base volume from trackbar
+                float baseVolume = 1.0f;
+                if (this.Controls.Find("trackBarVolume", true).FirstOrDefault() is TrackBar trackBar)
+                {
+                    baseVolume = trackBar.Value / 100f;
+                }
+
+                // Apply fades
+                audioFileReader.Volume = baseVolume * fadeOutAmount;
+                crossfadeReader.Volume = baseVolume * fadeInAmount;
+            }
+        }
+    }
+
+    private void StartCrossfade()
+    {
+        if (isCrossfading || currentTrackIndex >= playlist.Count - 1)
+            return;
+
+        try
+        {
+            isCrossfading = true;
+            string nextTrack = playlist[currentTrackIndex + 1];
+
+            // Setup next track for crossfade
+            crossfadeReader = new AudioFileReader(nextTrack);
+            
+            // Apply current speed
+            if (this.Controls.Find("trackBarSpeed", true).FirstOrDefault() is TrackBar trackBarSpeed)
+            {
+                crossfadePlaybackRate = trackBarSpeed.Value / 100f;
+            }
+
+            crossfadeSampleProvider = crossfadeReader;
+
+            crossfadeDevice = new WaveOutEvent();
+            crossfadeDevice.Init(crossfadeSampleProvider);
+
+            // Start at 0 volume
+            crossfadeReader.Volume = 0;
+            crossfadeDevice.Play();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Crossfade error: {ex.Message}");
+            isCrossfading = false;
+            CleanupCrossfadeAudio();
+        }
+    }
+    #endregion
+
+    #region Track Announcement
+    private void AnnounceTrack(string filePath)
+    {
+        try
+        {
+            if (speechSynthesizer.State == SynthesizerState.Speaking)
+            {
+                speechSynthesizer.SpeakAsyncCancelAll();
+            }
+
+            string trackName = Path.GetFileNameWithoutExtension(filePath).Replace('_', ' ').Replace('-', ' ');
+            speechSynthesizer.SpeakAsync($"Now playing {trackName}");
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Speech error: {ex.Message}");
+        }
+    }
+    #endregion
+
+    #region Dark Mode
+    private void ApplyDarkMode()
+    {
+        var darkBackground = Color.FromArgb(32, 32, 32);
+        var darkControlBackground = Color.FromArgb(45, 45, 48);
+        var darkBorder = Color.FromArgb(63, 63, 70);
+        var lightText = Color.FromArgb(255, 255, 255);
+
+        // Apply to form
+        this.BackColor = darkBackground;
+        this.ForeColor = lightText;
+
+        // Apply to ListBox
+        if (listBoxPlaylist != null)
+        {
+            listBoxPlaylist.BackColor = darkControlBackground;
+            listBoxPlaylist.ForeColor = lightText;
+            listBoxPlaylist.BorderStyle = BorderStyle.FixedSingle;
+        }
+
+        // Apply to Labels
+        if (lblCurrentTrack != null)
+        {
+            lblCurrentTrack.BackColor = darkControlBackground;
+            lblCurrentTrack.ForeColor = lightText;
+        }
+
+        // Apply to MenuStrip
+        if (this.Controls.OfType<MenuStrip>().FirstOrDefault() is MenuStrip menuStrip)
+        {
+            menuStrip.BackColor = darkControlBackground;
+            menuStrip.ForeColor = lightText;
+            foreach (ToolStripMenuItem item in menuStrip.Items.OfType<ToolStripMenuItem>())
+            {
+                ApplyMenuItemDarkMode(item, darkControlBackground, lightText);
+            }
+        }
+
+        // Apply to TrackBars
+        if (this.Controls.Find("trackBarVolume", true).FirstOrDefault() is TrackBar trackBarVol)
+        {
+            trackBarVol.BackColor = darkBackground;
+        }
+
+        if (this.Controls.Find("trackBarSpeed", true).FirstOrDefault() is TrackBar trackBarSpd)
+        {
+            trackBarSpd.BackColor = darkBackground;
+        }
+
+        // Apply to ProgressBar
+        if (this.Controls.Find("progressBarPosition", true).FirstOrDefault() is ProgressBar progressBar)
+        {
+            progressBar.BackColor = darkControlBackground;
+        }
+
+        // Apply to NumericUpDown
+        if (this.Controls.Find("numericUpDownCrossfade", true).FirstOrDefault() is NumericUpDown numCrossfade)
+        {
+            numCrossfade.BackColor = darkControlBackground;
+            numCrossfade.ForeColor = lightText;
+        }
+
+        // Apply to all buttons
+        foreach (Control control in GetAllControls(this))
+        {
+            if (control is Button button)
+            {
+                ApplyButtonDarkMode(button, darkControlBackground, lightText, darkBorder);
+            }
+            else if (control is Label label && label != lblCurrentTrack)
+            {
+                label.BackColor = darkBackground;
+                label.ForeColor = lightText;
+            }
+        }
+    }
+
+    private static void ApplyButtonDarkMode(Button button, Color backColor, Color foreColor, Color borderColor)
+    {
+        button.BackColor = backColor;
+        button.ForeColor = foreColor;
+        button.FlatStyle = FlatStyle.Flat;
+        button.FlatAppearance.BorderColor = borderColor;
+        button.FlatAppearance.BorderSize = 1;
+        button.FlatAppearance.MouseOverBackColor = Color.FromArgb(62, 62, 66);
+        button.FlatAppearance.MouseDownBackColor = Color.FromArgb(128, 0, 0);
+    }
+
+    private static void ApplyMenuItemDarkMode(ToolStripMenuItem menuItem, Color backColor, Color foreColor)
+    {
+        menuItem.BackColor = backColor;
+        menuItem.ForeColor = foreColor;
+
+        if (menuItem.DropDown != null)
+        {
+            menuItem.DropDown.BackColor = backColor;
+            menuItem.DropDown.ForeColor = foreColor;
+        }
+
+        foreach (ToolStripMenuItem subItem in menuItem.DropDownItems.OfType<ToolStripMenuItem>())
+        {
+            ApplyMenuItemDarkMode(subItem, backColor, foreColor);
+        }
+    }
+
+    private static IEnumerable<Control> GetAllControls(Control container)
+    {
+        foreach (Control control in container.Controls)
+        {
+            yield return control;
+
+            if (control.HasChildren)
+            {
+                foreach (Control child in GetAllControls(control))
+                {
+                    yield return child;
+                }
+            }
+        }
+    }
+    #endregion
+
+    #region Playlist File Management
+    private const string PlaylistFilter = "Playlist Files (*.m3u)|*.m3u|Text Files (*.txt)|*.txt|All Files (*.*)|*.*";
+    private const string DefaultPlaylistExtension = ".m3u";
+
+    private async void loadToolStripMenuItem_Click(object sender, EventArgs e)
+    {
+        using OpenFileDialog openDialog = new()
+        {
+            Filter = PlaylistFilter,
+            DefaultExt = DefaultPlaylistExtension,
+            Title = "Load Playlist",
+            CheckFileExists = true,
+            InitialDirectory = AppDirectory
+        };
+
+        if (openDialog.ShowDialog() == DialogResult.OK)
+        {
+            await LoadPlaylistFromFileAsync(openDialog.FileName);
+        }
+    }
+
+    private async void saveToolStripMenuItem_Click(object sender, EventArgs e)
+    {
+        if (playlist.Count == 0)
+        {
+            MessageBox.Show(
+                "Playlist is empty. Add some files before saving.",
+                "Empty Playlist",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+            return;
+        }
+
+        using SaveFileDialog saveDialog = new()
+        {
+            Filter = PlaylistFilter,
+            DefaultExt = DefaultPlaylistExtension,
+            Title = "Save Playlist",
+            FileName = "playlist.m3u",
+            InitialDirectory = AppDirectory
+        };
+
+        if (saveDialog.ShowDialog() == DialogResult.OK)
+        {
+            await SavePlaylistToFileAsync(saveDialog.FileName);
+        }
+    }
+
+    private async Task LoadPlaylistFromFileAsync(string filePath)
+    {
+        try
+        {
+            var lines = await File.ReadAllLinesAsync(filePath);
+            int loadedCount = 0;
+            int skippedCount = 0;
+
+            foreach (var line in lines)
+            {
+                // Skip empty lines and M3U comments/metadata
+                if (string.IsNullOrWhiteSpace(line) || line.StartsWith("#"))
+                    continue;
+
+                string fullPath = line.Trim();
+
+                // Handle relative paths
+                if (!Path.IsPathRooted(fullPath))
+                {
+                    string playlistDir = Path.GetDirectoryName(filePath) ?? AppDirectory;
+                    fullPath = Path.GetFullPath(Path.Combine(playlistDir, fullPath));
+                }
+
+                // Add file if it exists
+                if (File.Exists(fullPath) && IsAudioFile(fullPath))
+                {
+                    AddToPlaylist(fullPath);
+                    loadedCount++;
+                }
+                else
+                {
+                    skippedCount++;
+                }
+            }
+
+            // Show summary
+            string message = $"Loaded {loadedCount} track(s)";
+            if (skippedCount > 0)
+            {
+                message += $"\n{skippedCount} track(s) skipped (file not found or invalid format)";
+            }
+
+            MessageBox.Show(message, "Playlist Loaded", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            ShowError($"Error loading playlist: {ex.Message}", "Load Error");
+        }
+    }
+
+    private async Task SavePlaylistToFileAsync(string filePath)
+    {
+        try
+        {
+            var lines = new List<string>
+            {
+                "#EXTM3U",
+                $"# MicroWAV Playlist - Created {DateTime.Now:yyyy-MM-dd HH:mm:ss}"
+            };
+
+            string playlistDir = Path.GetDirectoryName(filePath) ?? AppDirectory;
+
+            foreach (var track in playlist)
+            {
+                // Add track name as extended info
+                string trackName = Path.GetFileNameWithoutExtension(track).Replace('_', ' ');
+                lines.Add($"#EXTINF:-1,{trackName}");
+
+                // Try to use relative paths if the file is in a subdirectory of the playlist
+                string pathToWrite = track;
+                try
+                {
+                    string relativePath = Path.GetRelativePath(playlistDir, track);
+                    // Only use relative path if it doesn't go up too many directories
+                    if (!relativePath.StartsWith("..\\..\\.."))
+                    {
+                        pathToWrite = relativePath;
+                      }
+                }
+                catch
+                {
+                    // If relative path fails, use absolute path
+                }
+
+                lines.Add(pathToWrite);
+            }
+
+            await File.WriteAllLinesAsync(filePath, lines);
+
+            MessageBox.Show(
+                $"Playlist saved successfully with {playlist.Count} track(s).",
+                "Playlist Saved",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            ShowError($"Error saving playlist: {ex.Message}", "Save Error");
+        }
+    }
+    #endregion
+
+    #region Helper Methods
+    private bool IsAudioFile(string filePath)
+    {
+        string extension = Path.GetExtension(filePath).ToLowerInvariant();
+        return AudioExtensions.Contains(extension);
+    }
+
+    private void AddToPlaylist(string filePath)
+    {
+        if (!playlist.Contains(filePath))
+        {
+            playlist.Add(filePath);
+            listBoxPlaylist.Items.Add(Path.GetFileName(filePath));
+        }
+    }
+
+    private void ShowError(string message, string title)
+    {
+        MessageBox.Show(message, title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+    }
+    #endregion
+
+    private void clearToolStripMenuItem_Click(object sender, EventArgs e)
+    {
+        if (playlist.Count == 0)
+            return;
+
+        var result = MessageBox.Show(
+            $"Are you sure you want to clear the playlist ({playlist.Count} track(s))?",
+            "Clear Playlist",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question);
+
+        if (result == DialogResult.Yes)
+        {
+            StopPlayback();
+            playlist.Clear();
+            listBoxPlaylist.Items.Clear();
+            currentTrackIndex = -1;
+            lblCurrentTrack.Text = DragDropPrompt;
+        }
+    }
+
+    private void removeToolStripMenuItem_Click(object sender, EventArgs e)
+    {
+        int selectedIndex = listBoxPlaylist.SelectedIndex;
+        if (selectedIndex >= 0 && selectedIndex < playlist.Count)
+        {
+            // If currently playing this track, stop playback
+            if (selectedIndex == currentTrackIndex)
+            {
+                StopPlayback();
+                currentTrackIndex = -1;
+                lblCurrentTrack.Text = StoppedText;
+            }
+            // Adjust current track index if needed
+            else if (selectedIndex < currentTrackIndex)
+            {
+                currentTrackIndex--;
+            }
+
+            playlist.RemoveAt(selectedIndex);
+            listBoxPlaylist.Items.RemoveAt(selectedIndex);
+
+            // Reselect next item if available
+            if (listBoxPlaylist.Items.Count > 0)
+            {
+                int newIndex = Math.Min(selectedIndex, listBoxPlaylist.Items.Count - 1);
+                listBoxPlaylist.SelectedIndex = newIndex;
+            }
+        }
+    }
+
+    #region Playback Controls
+    private void btnPlay_Click(object sender, EventArgs e)
+    {
+        if (isPaused && audioFileReader != null && waveOutDevice != null)
+        {
+            // Resume from pause - validate device is still valid
+            try
+            {
+                waveOutDevice.Play();
+                isPaused = false;
+                isPlaying = true;
+                progressTimer.Start();
+            }
+            catch
+            {
+                // Device is invalid, clean up and restart the track
+                CleanupAudio();
+                if (currentTrackIndex >= 0 && currentTrackIndex < playlist.Count)
+                {
+                    PlayTrack(playlist[currentTrackIndex]);
+                }
+            }
+        }
+        else if (listBoxPlaylist.SelectedIndex >= 0)
+        {
+            // Play selected track
+            currentTrackIndex = listBoxPlaylist.SelectedIndex;
+            PlayTrack(playlist[currentTrackIndex]);
+        }
+        else if (playlist.Count > 0)
+        {
+            // Play first track if nothing selected
+            currentTrackIndex = 0;
+            listBoxPlaylist.SelectedIndex = 0;
+            PlayTrack(playlist[currentTrackIndex]);
+        }
+    }
+
+    private void btnPause_Click(object sender, EventArgs e)
+    {
+        if (isPlaying && !isPaused)
+        {
+            waveOutDevice?.Pause();
+            isPaused = true;
+            progressTimer.Stop();
+        }
+        else if (isPaused)
+        {
+            waveOutDevice?.Play();
+            isPaused = false;
+            progressTimer.Start();
+        }
+    }
+
+    private void btnStop_Click(object sender, EventArgs e)
+    {
+        StopPlayback();
+        lblCurrentTrack.Text = StoppedText;
+        this.Text = "MicroWAV";
+    }
+
+    private void btnNext_Click(object sender, EventArgs e)
+    {
+        if (playlist.Count == 0)
+            return;
+
+        if (currentTrackIndex < playlist.Count - 1)
+        {
+            StopPlayback(); // Stop crossfade if active
+            currentTrackIndex++;
+            listBoxPlaylist.SelectedIndex = currentTrackIndex;
+            PlayTrack(playlist[currentTrackIndex]);
+        }
+    }
+
+    private void btnPrevious_Click(object sender, EventArgs e)
+    {
+        if (playlist.Count == 0)
+            return;
+
+        // If more than 3 seconds into the track, restart it
+        if (audioFileReader != null && audioFileReader.CurrentTime.TotalSeconds > 3)
+        {
+            audioFileReader.CurrentTime = TimeSpan.Zero;
+        }
+        else if (currentTrackIndex > 0)
+        {
+            StopPlayback(); // Stop crossfade if active
+            currentTrackIndex--;
+            listBoxPlaylist.SelectedIndex = currentTrackIndex;
+            PlayTrack(playlist[currentTrackIndex]);
+        }
+    }
+    #endregion
+
+    #region Volume Controls
+    private void trackBarVolume_Scroll(object sender, EventArgs e)
+    {
+        if (sender is TrackBar trackBar)
+        {
+            float volume = trackBar.Value / 100f;
+
+            if (audioFileReader != null && !isCrossfading)
+            {
+                audioFileReader.Volume = volume;
+            }
+
+            // Unmute if volume is changed while muted
+            if (isMuted && volume > 0)
+            {
+                isMuted = false;
+                if (this.Controls.Find("btnMute", true).FirstOrDefault() is Button btnMute)
+                {
+                    btnMute.Text = "🔊";
+                }
+            }
+
+            volumeBeforeMute = volume;
+        }
+    }
+
+    private void btnMute_Click(object sender, EventArgs e)
+    {
+        if (this.Controls.Find("trackBarVolume", true).FirstOrDefault() is TrackBar trackBar)
+        {
+            if (isMuted)
+            {
+                // Unmute
+                trackBar.Value = (int)(volumeBeforeMute * 100);
+                if (audioFileReader != null)
+                {
+                    audioFileReader.Volume = volumeBeforeMute;
+                }
+                isMuted = false;
+
+                if (sender is Button btn)
+                {
+                    btn.Text = "🔊";
+                }
+            }
+            else
+            {
+                // Mute
+                volumeBeforeMute = trackBar.Value / 100f;
+                trackBar.Value = 0;
+                if (audioFileReader != null)
+                {
+                    audioFileReader.Volume = 0;
+                }
+                if (crossfadeReader != null)
+                {
+                    crossfadeReader.Volume = 0;
+                }
+                isMuted = true;
+
+                if (sender is Button btn)
+                {
+                    btn.Text = "🔇";
+                }
+            }
+        }
+    }
+    #endregion
+
+    #region Speed Control
+    private void trackBarSpeed_Scroll(object sender, EventArgs e)
+    {
+        if (sender is TrackBar trackBar)
+        {
+            float speed = trackBar.Value / 100f;
+            
+            // Update label immediately
+            if (this.Controls.Find("lblSpeed", true).FirstOrDefault() is Label lblSpeed)
+            {
+                lblSpeed.Text = $"{speed:F2}x";
+            }
+            
+            // If a track is loaded, restart it with new speed
+            if (audioFileReader != null && currentTrackIndex >= 0 && currentTrackIndex < playlist.Count)
+            {
+                bool wasPlaying = isPlaying && !isPaused;
+                TimeSpan currentPosition = audioFileReader.CurrentTime;
+                string currentFile = playlist[currentTrackIndex];
+                
+                // Stop crossfade if active
+                if (isCrossfading)
+                {
+                    CleanupCrossfadeAudio();
+                    isCrossfading = false;
+                }
+                
+                // Restart track with new speed
+                PlayTrack(currentFile);
+                
+                if (audioFileReader != null)
+                {
+                    // Restore position (adjust for speed difference to maintain roughly same time point)
+                    try
+                    {
+                        audioFileReader.CurrentTime = currentPosition;
+                    }
+                    catch
+                    {
+                        // Position may be beyond new file length if sped up, ignore
+                    }
+                    
+                    // Restore pause state if needed
+                    if (!wasPlaying && waveOutDevice != null)
+                    {
+                        waveOutDevice.Pause();
+                        isPaused = true;
+                        isPlaying = true;
+                        progressTimer.Stop();
+                    }
+                }
+            }
+        }
+    }
+
+    private void btnResetSpeed_Click(object sender, EventArgs e)
+    {
+        if (this.Controls.Find("trackBarSpeed", true).FirstOrDefault() is TrackBar trackBarSpeed)
+        {
+            trackBarSpeed.Value = 100;
+            trackBarSpeed_Scroll(trackBarSpeed, EventArgs.Empty);
+        }
+    }
+    #endregion
+
+    #region Crossfade Control
+    private void numericUpDownCrossfade_ValueChanged(object sender, EventArgs e)
+    {
+        if (sender is NumericUpDown numericUpDown)
+        {
+            crossfadeDurationSeconds = (int)numericUpDown.Value;
+        }
+    }
+    #endregion
+
+    #region Drag and Drop
+    private void Form1_DragEnter(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            e.Effect = DragDropEffects.Copy;
+        }
+    }
+
+    private void Form1_DragDrop(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            string[] files = (string[])e.Data.GetData(DataFormats.FileDrop);
+            foreach (string file in files)
+            {
+                if (File.Exists(file) && IsAudioFile(file))
+                {
+                    AddToPlaylist(file);
+                }
+                else if (Directory.Exists(file))
+                {
+                    ProcessDirectory(file);
+                }
+            }
+        }
+    }
+
+    private void listBoxPlaylist_DragEnter(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            e.Effect = DragDropEffects.Copy;
+        }
+    }
+
+    private void listBoxPlaylist_DragDrop(object sender, DragEventArgs e)
+    {
+        Form1_DragDrop(sender, e);
+    }
+
+    private void listBoxPlaylist_DoubleClick(object sender, EventArgs e)
+    {
+        if (listBoxPlaylist.SelectedIndex >= 0)
+        {
+            btnPlay_Click(sender, e);
+        }
+    }
+
+    private void ProcessDirectory(string directory)
+    {
+        try
+        {
+            var audioFiles = Directory.GetFiles(directory, "*.*", SearchOption.AllDirectories)
+                .Where(file => IsAudioFile(file));
+
+            foreach (var file in audioFiles)
+            {
+                AddToPlaylist(file);
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowError($"Error processing directory: {ex.Message}", "Directory Error");
+        }
+    }
+    #endregion
+
+    #region Menu Items
+    private void playFilesToolStripMenuItem_Click(object sender, EventArgs e)
+    {
+        using OpenFileDialog openDialog = new()
+        {
+            Filter = "Audio Files|*.wav;*.mp3;*.flac;*.m4a;*.aac;*.ogg;*.wma|All Files|*.*",
+            Multiselect = true,
+            Title = "Select Audio Files",
+            InitialDirectory = AppDirectory
+        };
+
+        if (openDialog.ShowDialog() == DialogResult.OK)
+        {
+            foreach (string file in openDialog.FileNames)
+            {
+                AddToPlaylist(file);
+            }
+        }
+    }
+
+    private void playADirectoryToolStripMenuItem_Click(object sender, EventArgs e)
+    {
+        using FolderBrowserDialog folderDialog = new()
+        {
+            Description = "Select a folder containing audio files",
+            InitialDirectory = AppDirectory,
+            UseDescriptionForTitle = true
+        };
+
+        if (folderDialog.ShowDialog() == DialogResult.OK)
+        {
+            ProcessDirectory(folderDialog.SelectedPath);
+        }
+    }
+
+    private void editFavsToolStripMenuItem_Click(object sender, EventArgs e)
+    {
+        Favorites favsForm = new(this);
+
+        if (favsForm.ShowDialog() == DialogResult.OK)
+        {
+            SaveFavorites();
+            PopulateFavoritesMenu();
+        }
+    }
+
+    private void speakTrackNToolStripMenuItem_Click(object sender, EventArgs e)
+    {
+        //toggle track name speech on/off
+        speakTrackNToolStripMenuItem.Checked = !speakTrackNToolStripMenuItem.Checked;
+    }
+
+    private void keyboardShortcutsToolStripMenuItem_Click(object sender, EventArgs e)
+    {
+        MessageBox.Show(
+            "Keyboard Shortcuts:\n\n" +
+            "Space - Play/Pause\n" +
+            "Ctrl+Right - Next Track\n" +
+            "Ctrl+Left - Previous Track\n" +
+            "Ctrl+O - Open Files\n" +
+            "Ctrl+S - Save Playlist\n" +
+            "Delete - Remove Selected Track",
+            "Keyboard Shortcuts",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Information);
+    }
+
+    private void exitToolStripMenuItem_Click(object sender, EventArgs e)
+    {
+        Application.Exit();
+    }
+    #endregion
+
+    #region Progress Bar
+    private void progressBarPosition_MouseDown(object sender, MouseEventArgs e)
+    {
+        if (audioFileReader != null && sender is ProgressBar progressBar)
+        {
+            // Calculate the clicked position as a percentage
+            double percentage = (double)e.X / progressBar.Width;
+            double newPositionSeconds = progressBar.Maximum * percentage;
+
+            // Seek to the new position
+            audioFileReader.CurrentTime = TimeSpan.FromSeconds(newPositionSeconds);
+        }
+    }
+    #endregion
+
+    #region Favorites Support
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public List<(string Name, string Path)> Favorites { get; set; } = new();
+
+    private void LoadFavorites()
+    {
+        try
+        {
+            if (!File.Exists(FavoritesFilePath))
+                return;
+
+            var doc = XDocument.Load(FavoritesFilePath);
+            Favorites.Clear();
+
+            foreach (var element in doc.Root?.Elements("Favorite") ?? Enumerable.Empty<XElement>())
+            {
+                string name = element.Attribute("Name")?.Value;
+                string path = element.Attribute("Path")?.Value;
+
+                if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(path))
+                {
+                    Favorites.Add((name, path));
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            // Silently fail on startup - don't show error for missing/corrupt favorites file
+            System.Diagnostics.Debug.WriteLine($"Error loading favorites: {ex.Message}");
+        }
+    }
+
+    public void SaveFavorites()
+    {
+        try
+        {
+            string directory = Path.GetDirectoryName(FavoritesFilePath);
+            if (!Directory.Exists(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            var doc = new XDocument(
+                new XElement("Favorites",
+                    Favorites.Select(f =>
+                        new XElement("Favorite",
+                            new XAttribute("Name", f.Name),
+                            new XAttribute("Path", f.Path)))));
+
+            doc.Save(FavoritesFilePath);
+        }
+        catch (Exception ex)
+        {
+            ShowError($"Error saving favorites: {ex.Message}", "Save Error");
+        }
+    }
+
+    private void PopulateFavoritesMenu()
+    {
+        // Remove all items except "Edit Favs..."
+        var itemsToRemove = favoritesToolStripMenuItem.DropDownItems
+            .Cast<ToolStripItem>()
+            .Where(item => item != editFavsToolStripMenuItem)
+            .ToList();
+
+        foreach (var item in itemsToRemove)
+        {
+            favoritesToolStripMenuItem.DropDownItems.Remove(item);
+            item.Dispose();
+        }
+
+        // Add separator if we have favorites
+        if (Favorites.Count > 0)
+        {
+            var separator = new ToolStripSeparator();
+            favoritesToolStripMenuItem.DropDownItems.Insert(0, separator);
+        }
+
+        // Add favorite items
+        for (int i = Favorites.Count - 1; i >= 0; i--)
+        {
+            var favorite = Favorites[i];
+            var menuItem = new ToolStripMenuItem(favorite.Name)
+            {
+                Tag = favorite.Path,
+                ToolTipText = favorite.Path
+            };
+
+            menuItem.Click += FavoriteMenuItem_Click;
+
+            // Apply dark mode styling
+            var darkControlBackground = Color.FromArgb(45, 45, 48);
+            var lightText = Color.FromArgb(255, 255, 255);
+            ApplyMenuItemDarkMode(menuItem, darkControlBackground, lightText);
+
+            favoritesToolStripMenuItem.DropDownItems.Insert(0, menuItem);
+        }
+    }
+
+    private void FavoriteMenuItem_Click(object sender, EventArgs e)
+    {
+        if (sender is ToolStripMenuItem menuItem && menuItem.Tag is string path)
+        {
+            if (Directory.Exists(path))
+            {
+                PlayDirectoryFB.InitialDirectory = path;
+                if (PlayDirectoryFB.ShowDialog() == DialogResult.OK)
+                {
+                    ProcessDirectory(PlayDirectoryFB.SelectedPath);
+                }
+            }
+            else if (File.Exists(path))
+            {
+                if (IsAudioFile(path))
+                {
+                    AddToPlaylist(path);
+                }
+                else
+                {
+                    // Assume it's a playlist file
+                    _ = LoadPlaylistFromFileAsync(path);
+                }
+            }
+            else
+            {
+                var result = MessageBox.Show(
+                    $"The path '{path}' no longer exists.\n\nWould you like to remove this favorite?",
+                    "Favorite Not Found",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning);
+
+                if (result == DialogResult.Yes)
+                {
+                    Favorites.RemoveAll(f => f.Path == path);
+                    SaveFavorites();
+                    PopulateFavoritesMenu();
+                }
+            }
+        }
+    }
+    #endregion
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        // Space - Play/Pause
+        if (keyData == Keys.Space)
+        {
+            if (isPlaying && !isPaused)
+            {
+                btnPause_Click(this, EventArgs.Empty);
+            }
+            else
+            {
+                btnPlay_Click(this, EventArgs.Empty);
+            }
+            return true;
+        }
+
+        // Ctrl+Right - Next Track
+        if (keyData == (Keys.Control | Keys.Right))
+        {
+            btnNext_Click(this, EventArgs.Empty);
+            return true;
+        }
+
+        // Ctrl+Left - Previous Track
+        if (keyData == (Keys.Control | Keys.Left))
+        {
+            btnPrevious_Click(this, EventArgs.Empty);
+            return true;
+        }
+
+        // Ctrl+O - Open Files
+        if (keyData == (Keys.Control | Keys.O))
+        {
+            playFilesToolStripMenuItem_Click(this, EventArgs.Empty);
+            return true;
+        }
+
+        // Ctrl+S - Save Playlist
+        if (keyData == (Keys.Control | Keys.S))
+        {
+            saveToolStripMenuItem_Click(this, EventArgs.Empty);
+            return true;
+        }
+
+        // Delete - Remove Selected Track
+        if (keyData == Keys.Delete)
+        {
+            removeToolStripMenuItem_Click(this, EventArgs.Empty);
+            return true;
+        }
+
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+}
