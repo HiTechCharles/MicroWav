@@ -43,6 +43,19 @@ public partial class Form1 : Form
 
     private int dragSourceIndex = -1;
     private bool isReordering = false;
+
+    // Shuffle and Repeat fields
+    private bool isShuffleEnabled = false;
+    private RepeatMode currentRepeatMode = RepeatMode.None;
+    private List<int> shuffleOrder = new();
+    private int shuffleIndex = -1;
+
+    private enum RepeatMode
+    {
+        None,       // No repeat
+        RepeatAll,  // Repeat entire playlist
+        RepeatOne   // Repeat current track
+    }
     #endregion
 
     #region Constructor
@@ -70,11 +83,11 @@ public partial class Form1 : Form
         LoadOptions();
         LoadFavorites();
         PopulateFavoritesMenu();
-        
+
         // Enable drag-drop reordering for playlist
         listBoxPlaylist.MouseDown += listBoxPlaylist_MouseDown;
         listBoxPlaylist.DragOver += listBoxPlaylist_DragOver;
-        
+
         // Auto-load playlist
         _ = AutoLoadPlaylistAsync();
     }
@@ -92,6 +105,8 @@ public partial class Form1 : Form
             using var writer = new StreamWriter(OptionsFile);
             writer.WriteLine(speakTrackNToolStripMenuItem.Checked);
             writer.WriteLine(crossfadeDurationSeconds);
+            writer.WriteLine(isShuffleEnabled);
+            writer.WriteLine((int)currentRepeatMode);
         }
         catch (Exception ex)
         {
@@ -117,6 +132,16 @@ public partial class Form1 : Form
                     {
                         numCrossfade.Value = crossfadeDurationSeconds;
                     }
+                }
+                if (lines.Length > 2 && bool.TryParse(lines[2], out bool shuffle))
+                {
+                    isShuffleEnabled = shuffle;
+                    UpdateShuffleMenuState();
+                }
+                if (lines.Length > 3 && int.TryParse(lines[3], out int repeatMode))
+                {
+                    currentRepeatMode = (RepeatMode)Math.Max(0, Math.Min(2, repeatMode));
+                    UpdateRepeatMenuState();
                 }
             }
             catch (Exception ex)
@@ -241,21 +266,85 @@ public partial class Form1 : Form
 
     private void PlayNextTrack()
     {
-        if (currentTrackIndex < playlist.Count - 1)
+        // Handle Repeat One mode
+        if (currentRepeatMode == RepeatMode.RepeatOne && currentTrackIndex >= 0 && currentTrackIndex < playlist.Count)
         {
-            currentTrackIndex++;
+            PlayTrack(playlist[currentTrackIndex]);
+            return;
+        }
+
+        // Determine next track
+        int nextIndex = GetNextTrackIndex();
+
+        if (nextIndex >= 0)
+        {
+            currentTrackIndex = nextIndex;
             listBoxPlaylist.SelectedIndex = currentTrackIndex;
             PlayTrack(playlist[currentTrackIndex]);
         }
         else
         {
-            // End of playlist
+            // End of playlist (no repeat)
             isPlaying = false;
             lblCurrentTrack.Text = StoppedText;
 
             if (this.Controls.Find("progressBarPosition", true).FirstOrDefault() is ProgressBar progressBar)
             {
                 progressBar.Value = 0;
+            }
+        }
+    }
+
+    private int GetNextTrackIndex()
+    {
+        if (playlist.Count == 0)
+            return -1;
+
+        if (isShuffleEnabled)
+        {
+            // Shuffle mode
+            if (shuffleOrder.Count == 0)
+            {
+                GenerateShuffleOrder();
+            }
+
+            shuffleIndex++;
+
+            if (shuffleIndex >= shuffleOrder.Count)
+            {
+                // End of shuffle order
+                if (currentRepeatMode == RepeatMode.RepeatAll)
+                {
+                    // Regenerate shuffle and start over
+                    GenerateShuffleOrder();
+                    shuffleIndex = 0;
+                    return shuffleOrder[shuffleIndex];
+                }
+                else
+                {
+                    // No more tracks
+                    return -1;
+                }
+            }
+
+            return shuffleOrder[shuffleIndex];
+        }
+        else
+        {
+            // Normal sequential mode
+            if (currentTrackIndex < playlist.Count - 1)
+            {
+                return currentTrackIndex + 1;
+            }
+            else if (currentRepeatMode == RepeatMode.RepeatAll)
+            {
+                // Loop back to start
+                return 0;
+            }
+            else
+            {
+                // End of playlist
+                return -1;
             }
         }
     }
@@ -317,14 +406,14 @@ public partial class Form1 : Form
             waveOutDevice.PlaybackStopped += OnPlaybackStopped;
             isPlaying = true;
             progressTimer.Start();
-            
+
             // Update track index and UI
             currentTrackIndex++;
             if (currentTrackIndex < playlist.Count)
             {
                 lblCurrentTrack.Text = Path.GetFileName(playlist[currentTrackIndex]);
                 listBoxPlaylist.SelectedIndex = currentTrackIndex;
-                
+
                 // Announce track if enabled
                 if (speakTrackNToolStripMenuItem.Checked)
                 {
@@ -366,12 +455,20 @@ public partial class Form1 : Form
                 lblTimeRemaining.Text = (total - current).ToString(@"mm\:ss");
 
                 // Check if we should start crossfade
-                if (crossfadeDurationSeconds > 0 && !isCrossfading && currentTrackIndex < playlist.Count - 1)
+                if (crossfadeDurationSeconds > 0 && !isCrossfading)
                 {
-                    double timeRemaining = (total - current).TotalSeconds;
-                    if (timeRemaining <= crossfadeDurationSeconds && timeRemaining > 0)
+                    // Allow crossfade if there's a next track OR repeat mode is enabled
+                    bool hasNextTrack = currentTrackIndex < playlist.Count - 1 || 
+                                       currentRepeatMode == RepeatMode.RepeatAll ||
+                                       currentRepeatMode == RepeatMode.RepeatOne;
+
+                    if (hasNextTrack)
                     {
-                        StartCrossfade();
+                        double timeRemaining = (total - current).TotalSeconds;
+                        if (timeRemaining <= crossfadeDurationSeconds && timeRemaining > 0)
+                        {
+                            StartCrossfade();
+                        }
                     }
                 }
             }
@@ -403,17 +500,22 @@ public partial class Form1 : Form
 
     private void StartCrossfade()
     {
-        if (isCrossfading || currentTrackIndex >= playlist.Count - 1)
+        if (isCrossfading)
+            return;
+
+        // Determine the next track index based on current mode
+        int nextIndex = GetNextTrackIndex();
+        if (nextIndex < 0)
             return;
 
         try
         {
             isCrossfading = true;
-            string nextTrack = playlist[currentTrackIndex + 1];
+            string nextTrack = playlist[nextIndex];
 
             // Setup next track for crossfade
             crossfadeReader = new AudioFileReader(nextTrack);
-            
+
             // Apply current speed
             if (this.Controls.Find("trackBarSpeed", true).FirstOrDefault() is TrackBar trackBarSpeed)
             {
@@ -671,6 +773,12 @@ public partial class Form1 : Form
             }
 
             MessageBox.Show(message, "Playlist Loaded", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+            // Regenerate shuffle order if shuffle is enabled
+            if (isShuffleEnabled)
+            {
+                GenerateShuffleOrder();
+            }
         }
         catch (Exception ex)
         {
@@ -705,7 +813,7 @@ public partial class Form1 : Form
                     if (!relativePath.StartsWith("..\\..\\.."))
                     {
                         pathToWrite = relativePath;
-                      }
+                    }
                 }
                 catch
                 {
@@ -753,6 +861,12 @@ public partial class Form1 : Form
                     {
                         AddToPlaylist(fullPath);
                     }
+                }
+
+                // Regenerate shuffle order if shuffle is enabled
+                if (isShuffleEnabled)
+                {
+                    GenerateShuffleOrder();
                 }
             }
             catch (Exception ex)
@@ -845,6 +959,8 @@ public partial class Form1 : Form
             playlist.Clear();
             listBoxPlaylist.Items.Clear();
             currentTrackIndex = -1;
+            shuffleOrder.Clear();  // ADD THIS
+            shuffleIndex = -1;      // ADD THIS
             lblCurrentTrack.Text = DragDropPrompt;
         }
     }
@@ -869,6 +985,12 @@ public partial class Form1 : Form
 
             playlist.RemoveAt(selectedIndex);
             listBoxPlaylist.Items.RemoveAt(selectedIndex);
+
+            // Regenerate shuffle order if shuffle is enabled
+            if (isShuffleEnabled)
+            {
+                GenerateShuffleOrder();
+            }
 
             // Reselect next item if available
             if (listBoxPlaylist.Items.Count > 0)
@@ -906,6 +1028,7 @@ public partial class Form1 : Form
         {
             // Play selected track
             currentTrackIndex = listBoxPlaylist.SelectedIndex;
+            SyncShuffleIndex(); // Sync shuffle index when manually selecting
             PlayTrack(playlist[currentTrackIndex]);
         }
         else if (playlist.Count > 0)
@@ -913,6 +1036,7 @@ public partial class Form1 : Form
             // Play first track if nothing selected
             currentTrackIndex = 0;
             listBoxPlaylist.SelectedIndex = 0;
+            SyncShuffleIndex(); // Sync shuffle index when auto-selecting first track
             PlayTrack(playlist[currentTrackIndex]);
         }
     }
@@ -945,10 +1069,21 @@ public partial class Form1 : Form
         if (playlist.Count == 0)
             return;
 
-        if (currentTrackIndex < playlist.Count - 1)
+        StopPlayback(); // Stop crossfade if active
+
+        // Use shuffle order if enabled
+        int nextIndex = GetNextTrackIndex();
+
+        if (nextIndex >= 0)
         {
-            StopPlayback(); // Stop crossfade if active
-            currentTrackIndex++;
+            currentTrackIndex = nextIndex;
+            listBoxPlaylist.SelectedIndex = currentTrackIndex;
+            PlayTrack(playlist[currentTrackIndex]);
+        }
+        else if (currentRepeatMode == RepeatMode.RepeatAll && !isShuffleEnabled)
+        {
+            // If at the end and repeat is enabled (non-shuffle), go back to start
+            currentTrackIndex = 0;
             listBoxPlaylist.SelectedIndex = currentTrackIndex;
             PlayTrack(playlist[currentTrackIndex]);
         }
@@ -964,12 +1099,52 @@ public partial class Form1 : Form
         {
             audioFileReader.CurrentTime = TimeSpan.Zero;
         }
-        else if (currentTrackIndex > 0)
+        else
         {
             StopPlayback(); // Stop crossfade if active
-            currentTrackIndex--;
-            listBoxPlaylist.SelectedIndex = currentTrackIndex;
-            PlayTrack(playlist[currentTrackIndex]);
+
+            int prevIndex = -1;
+
+            if (isShuffleEnabled)
+            {
+                // In shuffle mode, go to previous in shuffle order
+                if (shuffleOrder.Count == 0)
+                {
+                    GenerateShuffleOrder();
+                }
+
+                if (shuffleIndex > 0)
+                {
+                    shuffleIndex--;
+                    prevIndex = shuffleOrder[shuffleIndex];
+                }
+                else if (currentRepeatMode == RepeatMode.RepeatAll)
+                {
+                    // Wrap to end of shuffle order
+                    shuffleIndex = shuffleOrder.Count - 1;
+                    prevIndex = shuffleOrder[shuffleIndex];
+                }
+            }
+            else
+            {
+                // Normal sequential mode
+                if (currentTrackIndex > 0)
+                {
+                    prevIndex = currentTrackIndex - 1;
+                }
+                else if (currentRepeatMode == RepeatMode.RepeatAll)
+                {
+                    // Wrap to last track
+                    prevIndex = playlist.Count - 1;
+                }
+            }
+
+            if (prevIndex >= 0)
+            {
+                currentTrackIndex = prevIndex;
+                listBoxPlaylist.SelectedIndex = currentTrackIndex;
+                PlayTrack(playlist[currentTrackIndex]);
+            }
         }
     }
     #endregion
@@ -1049,30 +1224,30 @@ public partial class Form1 : Form
         if (sender is TrackBar trackBar)
         {
             float speed = trackBar.Value / 100f;
-            
+
             // Update label immediately
             if (this.Controls.Find("lblSpeed", true).FirstOrDefault() is Label lblSpeed)
             {
                 lblSpeed.Text = $"{speed:F2}x";
             }
-            
+
             // If a track is loaded, restart it with new speed
             if (audioFileReader != null && currentTrackIndex >= 0 && currentTrackIndex < playlist.Count)
             {
                 bool wasPlaying = isPlaying && !isPaused;
                 TimeSpan currentPosition = audioFileReader.CurrentTime;
                 string currentFile = playlist[currentTrackIndex];
-                
+
                 // Stop crossfade if active
                 if (isCrossfading)
                 {
                     CleanupCrossfadeAudio();
                     isCrossfading = false;
                 }
-                
+
                 // Restart track with new speed
                 PlayTrack(currentFile);
-                
+
                 if (audioFileReader != null)
                 {
                     // Restore position (adjust for speed difference to maintain roughly same time point)
@@ -1084,7 +1259,7 @@ public partial class Form1 : Form
                     {
                         // Position may be beyond new file length if sped up, ignore
                     }
-                    
+
                     // Restore pause state if needed
                     if (!wasPlaying && waveOutDevice != null)
                     {
@@ -1143,6 +1318,12 @@ public partial class Form1 : Form
                     ProcessDirectory(file);
                 }
             }
+
+            // Regenerate shuffle if enabled
+            if (isShuffleEnabled)
+            {
+                GenerateShuffleOrder();
+            }
         }
     }
 
@@ -1193,6 +1374,12 @@ public partial class Form1 : Form
                 // Select the moved item
                 listBoxPlaylist.SelectedIndex = targetIndex;
 
+                // Regenerate shuffle order if shuffle is enabled
+                if (isShuffleEnabled)
+                {
+                    GenerateShuffleOrder();
+                }
+
                 // Auto-save the reordered playlist
                 _ = AutoSavePlaylistAsync();
             }
@@ -1213,7 +1400,9 @@ public partial class Form1 : Form
     {
         if (listBoxPlaylist.SelectedIndex >= 0)
         {
-            btnPlay_Click(sender, e);
+            currentTrackIndex = listBoxPlaylist.SelectedIndex;
+            SyncShuffleIndex(); // Sync shuffle index when double-clicking
+            PlayTrack(playlist[currentTrackIndex]);
         }
     }
 
@@ -1253,6 +1442,12 @@ public partial class Form1 : Form
             {
                 AddToPlaylist(file);
             }
+
+            // Regenerate shuffle order if shuffle is enabled
+            if (isShuffleEnabled)
+            {
+                GenerateShuffleOrder();
+            }
         }
     }
 
@@ -1268,6 +1463,12 @@ public partial class Form1 : Form
         if (folderDialog.ShowDialog() == DialogResult.OK)
         {
             ProcessDirectory(folderDialog.SelectedPath);
+
+            // Regenerate shuffle order if shuffle is enabled
+            if (isShuffleEnabled)
+            {
+                GenerateShuffleOrder();
+            }
         }
     }
 
@@ -1297,7 +1498,9 @@ public partial class Form1 : Form
             "Ctrl+Left - Previous Track\n" +
             "Ctrl+O - Open Files\n" +
             "Ctrl+S - Save Playlist\n" +
-            "Delete - Remove Selected Track",
+            "Delete - Remove Selected Track\n" +
+            "S - Toggle Shuffle\n" +
+            "R - Cycle Repeat Mode",
             "Keyboard Shortcuts",
             MessageBoxButtons.OK,
             MessageBoxIcon.Information);
@@ -1345,11 +1548,11 @@ public partial class Form1 : Form
         if (isReordering && e.Data.GetDataPresent(typeof(string)))
         {
             e.Effect = DragDropEffects.Move;
-            
+
             // Highlight drop position
             Point clientPoint = listBoxPlaylist.PointToClient(new Point(e.X, e.Y));
             int targetIndex = listBoxPlaylist.IndexFromPoint(clientPoint);
-            
+
             if (targetIndex != ListBox.NoMatches)
             {
                 listBoxPlaylist.SelectedIndex = targetIndex;
@@ -1472,6 +1675,12 @@ public partial class Form1 : Form
                 if (PlayDirectoryFB.ShowDialog() == DialogResult.OK)
                 {
                     ProcessDirectory(PlayDirectoryFB.SelectedPath);
+
+                    // Regenerate shuffle order if shuffle is enabled
+                    if (isShuffleEnabled)
+                    {
+                        GenerateShuffleOrder();
+                    }
                 }
             }
             else if (File.Exists(path))
@@ -1479,6 +1688,12 @@ public partial class Form1 : Form
                 if (IsAudioFile(path))
                 {
                     AddToPlaylist(path);
+
+                    // Regenerate shuffle order if shuffle is enabled
+                    if (isShuffleEnabled)
+                    {
+                        GenerateShuffleOrder();
+                    }
                 }
                 else
                 {
@@ -1562,6 +1777,164 @@ public partial class Form1 : Form
             return true;
         }
 
+        // S - Toggle Shuffle
+        if (keyData == Keys.S)
+        {
+            shuffleToolStripMenuItem_Click(this, EventArgs.Empty);
+            return true;
+        }
+
+        // R - Cycle Repeat Mode
+        if (keyData == Keys.R)
+        {
+            repeatToolStripMenuItem_Click(this, EventArgs.Empty);
+            return true;
+        }
+
         return base.ProcessCmdKey(ref msg, keyData);
     }
+
+    #region Shuffle Support
+    private void GenerateShuffleOrder()
+    {
+        shuffleOrder.Clear();
+
+        if (playlist.Count == 0)
+            return;
+
+        // Create list of all indices
+        shuffleOrder = Enumerable.Range(0, playlist.Count).ToList();
+
+        // Fisher-Yates shuffle
+        Random rng = new Random();
+        int n = shuffleOrder.Count;
+        while (n > 1)
+        {
+            n--;
+            int k = rng.Next(n + 1);
+            (shuffleOrder[k], shuffleOrder[n]) = (shuffleOrder[n], shuffleOrder[k]);
+        }
+
+        // If currently playing, ensure current track is first in shuffle
+        if (currentTrackIndex >= 0)
+        {
+            int currentPos = shuffleOrder.IndexOf(currentTrackIndex);
+            if (currentPos > 0)
+            {
+                (shuffleOrder[0], shuffleOrder[currentPos]) = (shuffleOrder[currentPos], shuffleOrder[0]);
+            }
+            shuffleIndex = 0;
+        }
+        else
+        {
+            shuffleIndex = -1;
+        }
+    }
+
+    private void ToggleShuffle()
+    {
+        isShuffleEnabled = !isShuffleEnabled;
+
+        if (isShuffleEnabled)
+        {
+            GenerateShuffleOrder();
+        }
+        else
+        {
+            shuffleOrder.Clear();
+            shuffleIndex = -1;
+        }
+
+        UpdateShuffleMenuState();
+    }
+
+    private void UpdateShuffleMenuState()
+    {
+        if (this.Controls.OfType<MenuStrip>().FirstOrDefault() is MenuStrip menuStrip)
+        {
+            var shuffleMenuItem = FindMenuItem(menuStrip.Items, "shuffleToolStripMenuItem");
+            if (shuffleMenuItem != null)
+            {
+                shuffleMenuItem.Checked = isShuffleEnabled;
+                shuffleMenuItem.Text = isShuffleEnabled ? "🔀 Shuffle: ON" : "🔀 Shuffle: OFF";
+            }
+        }
+    }
+    #endregion
+
+    #region Repeat Support
+    private void CycleRepeatMode()
+    {
+        currentRepeatMode = currentRepeatMode switch
+        {
+            RepeatMode.None => RepeatMode.RepeatAll,
+            RepeatMode.RepeatAll => RepeatMode.RepeatOne,
+            RepeatMode.RepeatOne => RepeatMode.None,
+            _ => RepeatMode.None
+        };
+
+        UpdateRepeatMenuState();
+    }
+
+    private void UpdateRepeatMenuState()
+    {
+        if (this.Controls.OfType<MenuStrip>().FirstOrDefault() is MenuStrip menuStrip)
+        {
+            var repeatMenuItem = FindMenuItem(menuStrip.Items, "repeatToolStripMenuItem");
+            if (repeatMenuItem != null)
+            {
+                repeatMenuItem.Checked = currentRepeatMode != RepeatMode.None;
+                repeatMenuItem.Text = currentRepeatMode switch
+                {
+                    RepeatMode.None => "🔁 Repeat: OFF",
+                    RepeatMode.RepeatAll => "🔁 Repeat: ALL",
+                    RepeatMode.RepeatOne => "🔂 Repeat: ONE",
+                    _ => "🔁 Repeat: OFF"
+                };
+            }
+        }
+    }
+
+    private ToolStripMenuItem FindMenuItem(ToolStripItemCollection items, string name)
+    {
+        foreach (ToolStripItem item in items)
+        {
+            if (item.Name == name && item is ToolStripMenuItem menuItem)
+                return menuItem;
+
+            if (item is ToolStripMenuItem parent)
+            {
+                var found = FindMenuItem(parent.DropDownItems, name);
+                if (found != null)
+                    return found;
+            }
+        }
+        return null;
+    }
+
+    private void SyncShuffleIndex()
+    {
+        if (isShuffleEnabled && shuffleOrder.Count > 0 && currentTrackIndex >= 0)
+        {
+            // Find the current track's position in the shuffle order
+            shuffleIndex = shuffleOrder.IndexOf(currentTrackIndex);
+
+            // If not found (shouldn't happen), regenerate shuffle with current track first
+            if (shuffleIndex < 0)
+            {
+                GenerateShuffleOrder();
+            }
+        }
+    }
+
+    private void shuffleToolStripMenuItem_Click(object sender, EventArgs e)
+    {
+        ToggleShuffle();
+    }
+
+    private void repeatToolStripMenuItem_Click(object sender, EventArgs e)
+    {
+        CycleRepeatMode();
+    }
+    #endregion
 }

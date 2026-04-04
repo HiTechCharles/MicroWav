@@ -41,6 +41,7 @@
             trackBarVolume = new TrackBar();
             btnMute = new Button();
             menuStrip1 = new MenuStrip();
+            fileToolStripMenuItem = new ToolStripMenuItem();
             toolStripMenuItem1 = new ToolStripMenuItem();
             playADirectoryToolStripMenuItem = new ToolStripMenuItem();
             playFilesToolStripMenuItem = new ToolStripMenuItem();
@@ -49,7 +50,6 @@
             removeToolStripMenuItem = new ToolStripMenuItem();
             saveToolStripMenuItem = new ToolStripMenuItem();
             speakTrackNToolStripMenuItem = new ToolStripMenuItem();
-            exitToolStripMenuItem = new ToolStripMenuItem();
             favoritesToolStripMenuItem = new ToolStripMenuItem();
             editFavsToolStripMenuItem = new ToolStripMenuItem();
             helpToolStripMenuItem = new ToolStripMenuItem();
@@ -60,6 +60,8 @@
             PlayDirectoryFB = new FolderBrowserDialog();
             PlayFilesOFD = new OpenFileDialog();
             numericUpDownCrossfade = new NumericUpDown();
+            shuffleToolStripMenuItem = new ToolStripMenuItem();
+            repeatToolStripMenuItem = new ToolStripMenuItem();
             ((System.ComponentModel.ISupportInitialize)trackBarVolume).BeginInit();
             menuStrip1.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)numericUpDownCrossfade).BeginInit();
@@ -182,7 +184,7 @@
             // 
             // menuStrip1
             // 
-            menuStrip1.Items.AddRange(new ToolStripItem[] { toolStripMenuItem1, favoritesToolStripMenuItem, helpToolStripMenuItem });
+            menuStrip1.Items.AddRange(new ToolStripItem[] { fileToolStripMenuItem, toolStripMenuItem1, favoritesToolStripMenuItem, helpToolStripMenuItem });
             menuStrip1.Location = new Point(0, 0);
             menuStrip1.Name = "menuStrip1";
             menuStrip1.Padding = new Padding(6, 3, 0, 3);
@@ -190,9 +192,15 @@
             menuStrip1.TabIndex = 0;
             menuStrip1.Text = "menuStrip1";
             // 
+            // fileToolStripMenuItem
+            // 
+            fileToolStripMenuItem.Name = "fileToolStripMenuItem";
+            fileToolStripMenuItem.Size = new Size(70, 41);
+            fileToolStripMenuItem.Text = "&File";
+            // 
             // toolStripMenuItem1
             // 
-            toolStripMenuItem1.DropDownItems.AddRange(new ToolStripItem[] { playADirectoryToolStripMenuItem, playFilesToolStripMenuItem, clearToolStripMenuItem, loadToolStripMenuItem, removeToolStripMenuItem, saveToolStripMenuItem, speakTrackNToolStripMenuItem, exitToolStripMenuItem });
+            toolStripMenuItem1.DropDownItems.AddRange(new ToolStripItem[] { playADirectoryToolStripMenuItem, playFilesToolStripMenuItem, clearToolStripMenuItem, loadToolStripMenuItem, removeToolStripMenuItem, repeatToolStripMenuItem, saveToolStripMenuItem, shuffleToolStripMenuItem, speakTrackNToolStripMenuItem });
             toolStripMenuItem1.Name = "toolStripMenuItem1";
             toolStripMenuItem1.Size = new Size(112, 41);
             toolStripMenuItem1.Text = "&Playlist";
@@ -252,14 +260,6 @@
             speakTrackNToolStripMenuItem.Size = new Size(418, 42);
             speakTrackNToolStripMenuItem.Text = "&Speak Track Names";
             speakTrackNToolStripMenuItem.Click += speakTrackNToolStripMenuItem_Click;
-            // 
-            // exitToolStripMenuItem
-            // 
-            exitToolStripMenuItem.Name = "exitToolStripMenuItem";
-            exitToolStripMenuItem.ShortcutKeys = Keys.Alt | Keys.F4;
-            exitToolStripMenuItem.Size = new Size(418, 42);
-            exitToolStripMenuItem.Text = "E&xit";
-            exitToolStripMenuItem.Click += exitToolStripMenuItem_Click;
             // 
             // favoritesToolStripMenuItem
             // 
@@ -345,6 +345,20 @@
             numericUpDownCrossfade.TabIndex = 17;
             numericUpDownCrossfade.ValueChanged += numericUpDownCrossfade_ValueChanged;
             // 
+            // shuffleToolStripMenuItem
+            // 
+            shuffleToolStripMenuItem.Name = "shuffleToolStripMenuItem";
+            shuffleToolStripMenuItem.Size = new Size(418, 42);
+            shuffleToolStripMenuItem.Text = "S&huffle";
+            shuffleToolStripMenuItem.Click += shuffleToolStripMenuItem_Click;
+            // 
+            // repeatToolStripMenuItem
+            // 
+            repeatToolStripMenuItem.Name = "repeatToolStripMenuItem";
+            repeatToolStripMenuItem.Size = new Size(418, 42);
+            repeatToolStripMenuItem.Text = "Re&peat";
+            repeatToolStripMenuItem.Click += this.repeatToolStripMenuItem_Click;
+            // 
             // Form1
             // 
             AllowDrop = true;
@@ -404,7 +418,6 @@
         private ToolStripMenuItem speakTrackNToolStripMenuItem;
         private ToolStripMenuItem favoritesToolStripMenuItem;
         private ToolStripMenuItem editFavsToolStripMenuItem;
-        private ToolStripMenuItem exitToolStripMenuItem;
         private ToolStripMenuItem helpToolStripMenuItem;
         private ToolStripMenuItem keyboardShortcutsToolStripMenuItem;
         private ToolStripMenuItem clearToolStripMenuItem;
@@ -412,5 +425,8 @@
         private ToolStripMenuItem removeToolStripMenuItem;
         private ToolStripMenuItem saveToolStripMenuItem;
         private NumericUpDown numericUpDownCrossfade;
+        private ToolStripMenuItem fileToolStripMenuItem;
+        private ToolStripMenuItem shuffleToolStripMenuItem;
+        private ToolStripMenuItem repeatToolStripMenuItem;
     }
 }
