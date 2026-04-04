@@ -1,10 +1,62 @@
 using System.ComponentModel;
+using System.Drawing.Drawing2D;
 using System.Speech.Synthesis;
 using System.Xml.Linq;
 using NAudio.Wave;
+using NAudio.Wave.SampleProviders;
+using NAudio.Vorbis;
 
 
 namespace MicroWAV;
+
+// Wrapper class to make OGG files work with existing AudioFileReader-based code
+internal class OggVolumeWrapper : AudioFileReader
+{
+    private readonly VorbisWaveReader vorbisReader;
+    private readonly VolumeSampleProvider volumeProvider;
+
+    public OggVolumeWrapper(VorbisWaveReader vorbisReader, VolumeSampleProvider volumeProvider)
+        : base(CreateTempWavFile())
+    {
+        this.vorbisReader = vorbisReader;
+        this.volumeProvider = volumeProvider;
+    }
+
+    private static string CreateTempWavFile()
+    {
+        // Create a minimal temporary WAV file just for the base class
+        string tempPath = Path.Combine(Path.GetTempPath(), $"temp_{Guid.NewGuid()}.wav");
+        using (var writer = new WaveFileWriter(tempPath, new WaveFormat(44100, 16, 2)))
+        {
+            // Write minimal data
+            writer.WriteSample(0);
+        }
+        return tempPath;
+    }
+
+    public new float Volume
+    {
+        get => volumeProvider.Volume;
+        set => volumeProvider.Volume = value;
+    }
+
+    public new TimeSpan TotalTime => vorbisReader.TotalTime;
+
+    public new TimeSpan CurrentTime
+    {
+        get => vorbisReader.CurrentTime;
+        set => vorbisReader.CurrentTime = value;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            vorbisReader?.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}
 
 public partial class Form1 : Form
 {
@@ -15,15 +67,17 @@ public partial class Form1 : Form
     private const string StoppedText = "Stopped";
     private static readonly string AppDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "MicroWAV");
     private static readonly string OptionsFile = Path.Combine(AppDirectory, "options.txt");
-    private static readonly string FavoritesFilePath = Path.Combine(AppDirectory, "favorites.txt");
+    private static readonly string FavoritesFilePath = Path.Combine(AppDirectory, "favorites.xml");
     private static readonly string PlaylistDirectory = Path.Combine(AppDirectory, "Playlists");
     private static readonly string AutoSavePlaylistFile = Path.Combine(PlaylistDirectory, "autosave.m3u");
-    private static readonly string[] AudioExtensions = { ".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".wma" };
+    private static readonly string PeakLevelCacheFile = Path.Combine(AppDirectory, "peakcache.xml");
+     private static readonly string[] AudioExtensions = { ".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".wma" };
 
     // Audio playback fields
-    private IWavePlayer waveOutDevice;
-    private AudioFileReader audioFileReader;
-    private ISampleProvider sampleProvider;
+    private IWavePlayer? waveOutDevice;
+    private AudioFileReader? audioFileReader;
+    private ISampleProvider? sampleProvider;
+    private MeteringSampleProvider? meteringSampleProvider;
     private readonly System.Windows.Forms.Timer progressTimer;
     private bool isPlaying = false;
     private bool isPaused = false;
@@ -31,12 +85,15 @@ public partial class Form1 : Form
     private float volumeBeforeMute = 1.0f;
 
     // Crossfade fields
-    private IWavePlayer crossfadeDevice;
-    private AudioFileReader crossfadeReader;
-    private ISampleProvider crossfadeSampleProvider;
+    private IWavePlayer? crossfadeDevice;
+    private AudioFileReader? crossfadeReader;
+    private ISampleProvider? crossfadeSampleProvider;
     private bool isCrossfading = false;
     private int crossfadeDurationSeconds = 3;
-    private float crossfadePlaybackRate = 1.0f;
+
+    // Speed control fields
+    private VariSpeedSampleProvider? speedProvider;
+    private VariSpeedSampleProvider? crossfadeSpeedProvider;
 
     // Speech synthesis
     private readonly SpeechSynthesizer speechSynthesizer;
@@ -49,6 +106,24 @@ public partial class Form1 : Form
     private RepeatMode currentRepeatMode = RepeatMode.None;
     private List<int> shuffleOrder = new();
     private int shuffleIndex = -1;
+
+    // Visualization fields
+    private readonly System.Windows.Forms.Timer visualizationTimer;
+    private float[] spectrumData = new float[256];
+    private Image? albumArtwork;
+    private string currentTrackName = "";
+    private bool isVisualizationEnabled = true;
+
+    // Normalization fields
+    private bool isNormalizationEnabled = false;
+    private float targetPeakLevel = 0.95f;
+    private Dictionary<string, float> trackPeakLevels = new();
+    private BackgroundWorker normalizationAnalyzer;
+    private int analyzedTracksCount = 0;
+
+    // Visualization color customization
+    private Color visualizationColorStart = Color.FromArgb(0, 255, 0);  // Green
+    private Color visualizationColorEnd = Color.FromArgb(255, 0, 0);    // Red
 
     private enum RepeatMode
     {
@@ -72,14 +147,31 @@ public partial class Form1 : Form
         };
         progressTimer.Tick += ProgressTimer_Tick;
 
+        visualizationTimer = new System.Windows.Forms.Timer
+        {
+            Interval = 50 // Update visualization every 50ms
+        };
+        visualizationTimer.Tick += VisualizationTimer_Tick;
+
         speechSynthesizer = new SpeechSynthesizer
         {
             Volume = 100,
             Rate = 3
         };
 
+        // Initialize background normalization analyzer
+        normalizationAnalyzer = new BackgroundWorker
+        {
+            WorkerReportsProgress = true,
+            WorkerSupportsCancellation = true
+        };
+        normalizationAnalyzer.DoWork += NormalizationAnalyzer_DoWork;
+        normalizationAnalyzer.ProgressChanged += NormalizationAnalyzer_ProgressChanged;
+        normalizationAnalyzer.RunWorkerCompleted += NormalizationAnalyzer_Completed;
+
         ApplyDarkMode();
         InitializeDirectories();
+        LoadPeakLevelCache();
         LoadOptions();
         LoadFavorites();
         PopulateFavoritesMenu();
@@ -96,8 +188,8 @@ public partial class Form1 : Form
     {
         try
         {
-            string directory = Path.GetDirectoryName(OptionsFile);
-            if (!Directory.Exists(directory))
+            string? directory = Path.GetDirectoryName(OptionsFile);
+            if (directory != null && !Directory.Exists(directory))
             {
                 Directory.CreateDirectory(directory);
             }
@@ -107,6 +199,10 @@ public partial class Form1 : Form
             writer.WriteLine(crossfadeDurationSeconds);
             writer.WriteLine(isShuffleEnabled);
             writer.WriteLine((int)currentRepeatMode);
+            writer.WriteLine(isVisualizationEnabled);
+            writer.WriteLine(isNormalizationEnabled);
+            writer.WriteLine(visualizationColorStart.ToArgb());
+            writer.WriteLine(visualizationColorEnd.ToArgb());
         }
         catch (Exception ex)
         {
@@ -143,10 +239,59 @@ public partial class Form1 : Form
                     currentRepeatMode = (RepeatMode)Math.Max(0, Math.Min(2, repeatMode));
                     UpdateRepeatMenuState();
                 }
+                if (lines.Length > 4 && bool.TryParse(lines[4], out bool visualization))
+                {
+                    isVisualizationEnabled = visualization;
+                    UpdateVisualizationMenuState();
+                }
+                if (lines.Length > 5 && bool.TryParse(lines[5], out bool normalization))
+                {
+                    isNormalizationEnabled = normalization;
+                    UpdateNormalizationMenuState();
+                }
+                if (lines.Length > 6 && int.TryParse(lines[6], out int colorStartArgb))
+                {
+                    visualizationColorStart = Color.FromArgb(colorStartArgb);
+                }
+                if (lines.Length > 7 && int.TryParse(lines[7], out int colorEndArgb))
+                {
+                    visualizationColorEnd = Color.FromArgb(colorEndArgb);
+                }
             }
             catch (Exception ex)
             {
                 ShowError($"Error loading options: {ex.Message}", "Load Error");
+            }
+        }
+    }
+
+    private void UpdateVisualizationMenuState()
+    {
+        if (this.Controls.OfType<MenuStrip>().FirstOrDefault() is MenuStrip menuStrip)
+        {
+            var vizMenuItem = FindMenuItem(menuStrip.Items, "toggleVisualizationToolStripMenuItem");
+            if (vizMenuItem != null)
+            {
+                vizMenuItem.Checked = isVisualizationEnabled;
+                vizMenuItem.Text = isVisualizationEnabled ? "✓ Visualization" : "Visualization";
+            }
+        }
+
+        if (this.Controls.Find("panelVisualization", true).FirstOrDefault() is Panel vizPanel)
+        {
+            vizPanel.Visible = isVisualizationEnabled;
+        }
+    }
+
+    private void UpdateNormalizationMenuState()
+    {
+        if (this.Controls.OfType<MenuStrip>().FirstOrDefault() is MenuStrip menuStrip)
+        {
+            var normMenuItem = FindMenuItem(menuStrip.Items, "toggleNormalizationToolStripMenuItem");
+            if (normMenuItem != null)
+            {
+                normMenuItem.Checked = isNormalizationEnabled;
+                normMenuItem.Text = isNormalizationEnabled ? "✓ Volume Normalization" : "Volume Normalization";
             }
         }
     }
@@ -156,10 +301,18 @@ public partial class Form1 : Form
         base.OnFormClosing(e);
         SaveOptions();
         SaveFavorites();
+        SavePeakLevelCache();
+        if (normalizationAnalyzer.IsBusy)
+        {
+            normalizationAnalyzer.CancelAsync();
+        }
         CleanupAudio();
         CleanupCrossfadeAudio();
         progressTimer?.Dispose();
+        visualizationTimer?.Dispose();
         speechSynthesizer?.Dispose();
+        albumArtwork?.Dispose();
+        normalizationAnalyzer?.Dispose();
     }
     #endregion
 
@@ -171,25 +324,108 @@ public partial class Form1 : Form
             CleanupAudio();
 
             waveOutDevice = new WaveOutEvent();
-            audioFileReader = new AudioFileReader(filePath);
-            sampleProvider = audioFileReader;
+
+            string extension = Path.GetExtension(filePath).ToLowerInvariant();
+            ISampleProvider baseSampleProvider;
+
+            if (extension == ".ogg")
+            {
+                // Use VorbisWaveReader for OGG files
+                var vorbisReader = new VorbisWaveReader(filePath);
+                baseSampleProvider = vorbisReader.ToSampleProvider();
+
+                // Create a volume sample provider for OGG files
+                var volumeSampleProvider = new VolumeSampleProvider(baseSampleProvider);
+
+                // Apply normalization if enabled
+                if (isNormalizationEnabled)
+                {
+                    float peakLevel = GetOrCalculatePeakLevel(filePath);
+                    if (peakLevel > 0)
+                    {
+                        float normalizationGain = targetPeakLevel / peakLevel;
+                        volumeSampleProvider.Volume = Math.Min(normalizationGain, 2.0f);
+                    }
+                }
+
+                // Apply current volume
+                if (this.Controls.Find("trackBarVolume", true).FirstOrDefault() is TrackBar trackBar)
+                {
+                    if (!isNormalizationEnabled)
+                    {
+                        volumeSampleProvider.Volume = trackBar.Value / 100f;
+                    }
+                    else
+                    {
+                        volumeSampleProvider.Volume *= (trackBar.Value / 100f);
+                    }
+                }
+
+                // Store the volume provider so we can control volume later
+                audioFileReader = new OggVolumeWrapper(vorbisReader, volumeSampleProvider);
+                baseSampleProvider = volumeSampleProvider;
+            }
+            else
+            {
+                // Use AudioFileReader for other formats
+                audioFileReader = new AudioFileReader(filePath);
+
+                // Apply normalization if enabled
+                if (isNormalizationEnabled)
+                {
+                    float peakLevel = GetOrCalculatePeakLevel(filePath);
+                    if (peakLevel > 0)
+                    {
+                        float normalizationGain = targetPeakLevel / peakLevel;
+                        audioFileReader.Volume = Math.Min(normalizationGain, 2.0f);
+                    }
+                }
+
+                // Apply current volume
+                if (this.Controls.Find("trackBarVolume", true).FirstOrDefault() is TrackBar trackBar)
+                {
+                    if (!isNormalizationEnabled)
+                    {
+                        audioFileReader.Volume = trackBar.Value / 100f;
+                    }
+                    else
+                    {
+                        audioFileReader.Volume *= (trackBar.Value / 100f);
+                    }
+                 }
+
+                baseSampleProvider = audioFileReader;
+            }
+
+            // Apply speed control
+            speedProvider = new VariSpeedSampleProvider(baseSampleProvider);
+            if (this.Controls.Find("trackBarSpeed", true).FirstOrDefault() is TrackBar trackBarSpeed)
+            {
+                speedProvider.PlaybackRate = trackBarSpeed.Value / 100f;
+            }
+            else
+            {
+                speedProvider.PlaybackRate = 1.0f;
+            }
+
+            // Create metering provider for visualization
+            meteringSampleProvider = new MeteringSampleProvider(speedProvider);
+            meteringSampleProvider.StreamVolume += OnStreamVolume;
+            sampleProvider = meteringSampleProvider;
 
             waveOutDevice.PlaybackStopped += OnPlaybackStopped;
 
             waveOutDevice.Init(sampleProvider);
 
-            // Apply current volume
-            if (this.Controls.Find("trackBarVolume", true).FirstOrDefault() is TrackBar trackBar)
-            {
-                audioFileReader.Volume = trackBar.Value / 100f;
-            }
-
             waveOutDevice.Play();
             isPlaying = true;
             isPaused = false;
 
+            // Extract album artwork and track name
+            ExtractTrackMetadata(filePath);
+
             // Update UI
-            lblCurrentTrack.Text = Path.GetFileName(filePath);
+            lblCurrentTrack.Text = currentTrackName;
 
             if (this.Controls.Find("progressBarPosition", true).FirstOrDefault() is ProgressBar progressBar)
             {
@@ -198,6 +434,10 @@ public partial class Form1 : Form
             }
 
             progressTimer.Start();
+            if (isVisualizationEnabled)
+            {
+                visualizationTimer.Start();
+            }
 
             // Announce track if enabled
             if (speakTrackNToolStripMenuItem.Checked)
@@ -212,7 +452,7 @@ public partial class Form1 : Form
         }
     }
 
-    private void OnPlaybackStopped(object sender, StoppedEventArgs e)
+    private void OnPlaybackStopped(object? sender, StoppedEventArgs e)
     {
         if (isCrossfading)
         {
@@ -353,6 +593,12 @@ public partial class Form1 : Form
     {
         progressTimer?.Stop();
 
+        if (meteringSampleProvider != null)
+        {
+            meteringSampleProvider.StreamVolume -= OnStreamVolume;
+            meteringSampleProvider = null;
+        }
+
         if (waveOutDevice != null)
         {
             waveOutDevice.PlaybackStopped -= OnPlaybackStopped;
@@ -367,6 +613,7 @@ public partial class Form1 : Form
             audioFileReader = null;
         }
 
+        speedProvider = null;
         sampleProvider = null;
         isPlaying = false;
         isPaused = false;
@@ -387,6 +634,7 @@ public partial class Form1 : Form
             crossfadeReader = null;
         }
 
+        crossfadeSpeedProvider = null;
         crossfadeSampleProvider = null;
     }
 
@@ -411,7 +659,9 @@ public partial class Form1 : Form
             currentTrackIndex++;
             if (currentTrackIndex < playlist.Count)
             {
-                lblCurrentTrack.Text = Path.GetFileName(playlist[currentTrackIndex]);
+                // Extract metadata for the new track
+                ExtractTrackMetadata(playlist[currentTrackIndex]);
+                lblCurrentTrack.Text = currentTrackName;
                 listBoxPlaylist.SelectedIndex = currentTrackIndex;
 
                 // Announce track if enabled
@@ -435,7 +685,7 @@ public partial class Form1 : Form
         }
     }
 
-    private void ProgressTimer_Tick(object sender, EventArgs e)
+    private void ProgressTimer_Tick(object? sender, EventArgs e)
     {
         if (audioFileReader != null && waveOutDevice != null && isPlaying)
         {
@@ -512,23 +762,44 @@ public partial class Form1 : Form
         {
             isCrossfading = true;
             string nextTrack = playlist[nextIndex];
+            string extension = Path.GetExtension(nextTrack).ToLowerInvariant();
 
-            // Setup next track for crossfade
-            crossfadeReader = new AudioFileReader(nextTrack);
+            ISampleProvider baseSampleProvider;
 
-            // Apply current speed
-            if (this.Controls.Find("trackBarSpeed", true).FirstOrDefault() is TrackBar trackBarSpeed)
+            if (extension == ".ogg")
             {
-                crossfadePlaybackRate = trackBarSpeed.Value / 100f;
+                // Use VorbisWaveReader for OGG files
+                var vorbisReader = new VorbisWaveReader(nextTrack);
+                baseSampleProvider = vorbisReader.ToSampleProvider();
+
+                // Create a volume sample provider for OGG files
+                var volumeSampleProvider = new VolumeSampleProvider(baseSampleProvider);
+                volumeSampleProvider.Volume = 0; // Start at 0 volume
+
+                crossfadeReader = new OggVolumeWrapper(vorbisReader, volumeSampleProvider);
+                crossfadeSampleProvider = volumeSampleProvider;
+            }
+            else
+            {
+                // Setup next track for crossfade
+                crossfadeReader = new AudioFileReader(nextTrack);
+                crossfadeReader.Volume = 0; // Start at 0 volume
+                crossfadeSampleProvider = crossfadeReader;
             }
 
-            crossfadeSampleProvider = crossfadeReader;
+            // Apply speed control to crossfade track
+            crossfadeSpeedProvider = new VariSpeedSampleProvider(crossfadeSampleProvider);
+            if (this.Controls.Find("trackBarSpeed", true).FirstOrDefault() is TrackBar trackBarSpeed)
+            {
+                crossfadeSpeedProvider.PlaybackRate = trackBarSpeed.Value / 100f;
+            }
+            else
+            {
+                crossfadeSpeedProvider.PlaybackRate = 1.0f;
+            }
 
             crossfadeDevice = new WaveOutEvent();
-            crossfadeDevice.Init(crossfadeSampleProvider);
-
-            // Start at 0 volume
-            crossfadeReader.Volume = 0;
+            crossfadeDevice.Init(crossfadeSpeedProvider);
             crossfadeDevice.Play();
         }
         catch (Exception ex)
@@ -550,7 +821,11 @@ public partial class Form1 : Form
                 speechSynthesizer.SpeakAsyncCancelAll();
             }
 
-            string trackName = Path.GetFileNameWithoutExtension(filePath).Replace('_', ' ').Replace('-', ' ');
+            // Use currentTrackName which already contains artist and title from metadata
+            string trackName = !string.IsNullOrEmpty(currentTrackName) 
+                ? currentTrackName 
+                : Path.GetFileNameWithoutExtension(filePath).Replace('_', ' ').Replace('-', ' ');
+
             speechSynthesizer.SpeakAsync($"Now playing {trackName}");
         }
         catch (Exception ex)
@@ -620,6 +895,12 @@ public partial class Form1 : Form
         {
             numCrossfade.BackColor = darkControlBackground;
             numCrossfade.ForeColor = lightText;
+        }
+
+        // Apply to visualization panel
+        if (this.Controls.Find("panelVisualization", true).FirstOrDefault() is Panel vizPanel)
+        {
+            vizPanel.BackColor = darkControlBackground;
         }
 
         // Apply to all buttons
@@ -779,6 +1060,9 @@ public partial class Form1 : Form
             {
                 GenerateShuffleOrder();
             }
+
+            // Start background analysis if normalization is enabled
+            StartBackgroundAnalysisIfEnabled();
         }
         catch (Exception ex)
         {
@@ -868,6 +1152,9 @@ public partial class Form1 : Form
                 {
                     GenerateShuffleOrder();
                 }
+
+                // Start background analysis if normalization is enabled
+                StartBackgroundAnalysisIfEnabled();
             }
             catch (Exception ex)
             {
@@ -894,8 +1181,8 @@ public partial class Form1 : Form
 
         try
         {
-            string directory = Path.GetDirectoryName(AutoSavePlaylistFile);
-            if (!Directory.Exists(directory))
+            string? directory = Path.GetDirectoryName(AutoSavePlaylistFile);
+            if (directory != null && !Directory.Exists(directory))
             {
                 Directory.CreateDirectory(directory);
             }
@@ -1231,44 +1518,16 @@ public partial class Form1 : Form
                 lblSpeed.Text = $"{speed:F2}x";
             }
 
-            // If a track is loaded, restart it with new speed
-            if (audioFileReader != null && currentTrackIndex >= 0 && currentTrackIndex < playlist.Count)
+            // Update speed for currently playing track (no restart needed)
+            if (speedProvider != null)
             {
-                bool wasPlaying = isPlaying && !isPaused;
-                TimeSpan currentPosition = audioFileReader.CurrentTime;
-                string currentFile = playlist[currentTrackIndex];
+                speedProvider.PlaybackRate = speed;
+            }
 
-                // Stop crossfade if active
-                if (isCrossfading)
-                {
-                    CleanupCrossfadeAudio();
-                    isCrossfading = false;
-                }
-
-                // Restart track with new speed
-                PlayTrack(currentFile);
-
-                if (audioFileReader != null)
-                {
-                    // Restore position (adjust for speed difference to maintain roughly same time point)
-                    try
-                    {
-                        audioFileReader.CurrentTime = currentPosition;
-                    }
-                    catch
-                    {
-                        // Position may be beyond new file length if sped up, ignore
-                    }
-
-                    // Restore pause state if needed
-                    if (!wasPlaying && waveOutDevice != null)
-                    {
-                        waveOutDevice.Pause();
-                        isPaused = true;
-                        isPlaying = true;
-                        progressTimer.Stop();
-                    }
-                }
+            // Update speed for crossfade track if active
+            if (crossfadeSpeedProvider != null)
+            {
+                crossfadeSpeedProvider.PlaybackRate = speed;
             }
         }
     }
@@ -1324,6 +1583,9 @@ public partial class Form1 : Form
             {
                 GenerateShuffleOrder();
             }
+
+            // Start background analysis if normalization is enabled
+            StartBackgroundAnalysisIfEnabled();
         }
     }
 
@@ -1346,7 +1608,7 @@ public partial class Form1 : Form
             if (targetIndex != ListBox.NoMatches && dragSourceIndex != targetIndex)
             {
                 // Store the item being moved
-                string displayName = listBoxPlaylist.Items[dragSourceIndex].ToString();
+                string displayName = listBoxPlaylist.Items[dragSourceIndex]?.ToString() ?? string.Empty;
                 string filePath = playlist[dragSourceIndex];
 
                 // Remove from old position
@@ -1448,6 +1710,9 @@ public partial class Form1 : Form
             {
                 GenerateShuffleOrder();
             }
+
+            // Start background analysis if normalization is enabled
+            StartBackgroundAnalysisIfEnabled();
         }
     }
 
@@ -1469,6 +1734,9 @@ public partial class Form1 : Form
             {
                 GenerateShuffleOrder();
             }
+
+            // Start background analysis if normalization is enabled
+            StartBackgroundAnalysisIfEnabled();
         }
     }
 
@@ -1528,21 +1796,21 @@ public partial class Form1 : Form
     #endregion
 
     #region Playlist Reordering
-    private void listBoxPlaylist_MouseDown(object sender, MouseEventArgs e)
+    private void listBoxPlaylist_MouseDown(object? sender, MouseEventArgs e)
     {
         if (listBoxPlaylist.Items.Count == 0)
             return;
 
         int index = listBoxPlaylist.IndexFromPoint(e.Location);
-        if (index != ListBox.NoMatches)
+        if (index != ListBox.NoMatches && listBoxPlaylist.Items[index] != null)
         {
             dragSourceIndex = index;
             isReordering = true;
-            listBoxPlaylist.DoDragDrop(listBoxPlaylist.Items[index], DragDropEffects.Move);
+            listBoxPlaylist.DoDragDrop(listBoxPlaylist.Items[index]!, DragDropEffects.Move);
         }
     }
 
-    private void listBoxPlaylist_DragOver(object sender, DragEventArgs e)
+    private void listBoxPlaylist_DragOver(object? sender, DragEventArgs e)
     {
         // Check if this is a reorder operation (internal drag)
         if (isReordering && e.Data.GetDataPresent(typeof(string)))
@@ -1582,8 +1850,8 @@ public partial class Form1 : Form
 
             foreach (var element in doc.Root?.Elements("Favorite") ?? Enumerable.Empty<XElement>())
             {
-                string name = element.Attribute("Name")?.Value;
-                string path = element.Attribute("Path")?.Value;
+                string? name = element.Attribute("Name")?.Value;
+                string? path = element.Attribute("Path")?.Value;
 
                 if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(path))
                 {
@@ -1602,8 +1870,8 @@ public partial class Form1 : Form
     {
         try
         {
-            string directory = Path.GetDirectoryName(FavoritesFilePath);
-            if (!Directory.Exists(directory))
+            string? directory = Path.GetDirectoryName(FavoritesFilePath);
+            if (directory != null && !Directory.Exists(directory))
             {
                 Directory.CreateDirectory(directory);
             }
@@ -1640,7 +1908,7 @@ public partial class Form1 : Form
         // Add separator if we have favorites
         if (Favorites.Count > 0)
         {
-            var separator = new ToolStripSeparator();
+            ToolStripSeparator separator = new ToolStripSeparator();
             favoritesToolStripMenuItem.DropDownItems.Insert(0, separator);
         }
 
@@ -1665,7 +1933,7 @@ public partial class Form1 : Form
         }
     }
 
-    private void FavoriteMenuItem_Click(object sender, EventArgs e)
+    private void FavoriteMenuItem_Click(object? sender, EventArgs e)
     {
         if (sender is ToolStripMenuItem menuItem && menuItem.Tag is string path)
         {
@@ -1694,6 +1962,9 @@ public partial class Form1 : Form
                     {
                         GenerateShuffleOrder();
                     }
+
+                    // Start background analysis if normalization is enabled
+                    StartBackgroundAnalysisIfEnabled();
                 }
                 else
                 {
@@ -1862,6 +2133,287 @@ public partial class Form1 : Form
     }
     #endregion
 
+    #region Visualization
+    private void VisualizationTimer_Tick(object? sender, EventArgs e)
+    {
+        if (audioFileReader != null && isPlaying && !isPaused)
+        {
+            GenerateSpectrumData();
+
+            // Get the visualization panel
+            if (this.Controls.Find("panelVisualization", true).FirstOrDefault() is Panel vizPanel)
+            {
+                vizPanel.Invalidate();
+            }
+        }
+    }
+
+    private void ExtractTrackMetadata(string filePath)
+    {
+        try
+        {
+            currentTrackName = Path.GetFileNameWithoutExtension(filePath);
+
+            // Try to extract album artwork using TagLib
+            try
+            {
+                using (var file = TagLib.File.Create(filePath))
+                {
+                    if (file.Tag.Pictures != null && file.Tag.Pictures.Length > 0)
+                    {
+                        var picture = file.Tag.Pictures[0];
+                        using (var ms = new MemoryStream(picture.Data.Data))
+                        {
+                            albumArtwork?.Dispose();
+                            albumArtwork = Image.FromStream(ms);
+                        }
+                    }
+                    else
+                    {
+                        albumArtwork?.Dispose();
+                        albumArtwork = null;
+                    }
+
+                    // Update track name with metadata if available
+                    if (!string.IsNullOrEmpty(file.Tag.Title))
+                    {
+                        currentTrackName = file.Tag.Title;
+                        if (!string.IsNullOrEmpty(file.Tag.FirstPerformer))
+                        {
+                            currentTrackName = $"{file.Tag.FirstPerformer} - {currentTrackName}";
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                albumArtwork?.Dispose();
+                albumArtwork = null;
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Error extracting metadata: {ex.Message}");
+        }
+    }
+
+    private void PanelVisualization_Paint(object sender, PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(Color.FromArgb(32, 32, 32));
+
+        if (!isVisualizationEnabled)
+            return;
+
+        var panel = sender as Panel;
+        if (panel == null)
+            return;
+
+        int width = panel.Width;
+        int height = panel.Height;
+
+        // Draw album artwork if available
+        if (albumArtwork != null)
+        {
+            int artSize = Math.Min(height - 20, 200);
+            int artX = 10;
+            int artY = (height - artSize) / 2;
+            g.DrawImage(albumArtwork, artX, artY, artSize, artSize);
+        }
+
+        // Draw spectrum analyzer
+        if (audioFileReader != null && isPlaying && !isPaused)
+        {
+            try
+            {
+                // Simple amplitude-based visualization
+                int barCount = 64;
+                int barWidth = Math.Max(1, (width - 20) / barCount);
+                int startX = 10;
+                int spectrumHeight = height - 30;
+                int baseY = height - 10;
+
+                // Create gradient brush for bars with customizable colors
+                using (var brush = new LinearGradientBrush(
+                    new Point(0, baseY - spectrumHeight),
+                    new Point(0, baseY),
+                    visualizationColorStart,
+                    visualizationColorEnd))
+                {
+                    for (int i = 0; i < barCount && i < spectrumData.Length; i++)
+                    {
+                        float value = spectrumData[i];
+                        int barHeight = (int)(value * spectrumHeight);
+
+                        if (barHeight > 0)
+                        {
+                            int x = startX + (i * barWidth);
+                            g.FillRectangle(brush, x, baseY - barHeight, barWidth - 2, barHeight);
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+    }
+
+    private void OnStreamVolume(object? sender, StreamVolumeEventArgs e)
+    {
+        // This event is raised during playback with the audio samples
+        // Calculate amplitude for visualization
+        int bandsCount = Math.Min(spectrumData.Length, 64);
+
+        // Use the max sample value from left and right channels for simple visualization
+        float maxSample = Math.Max(Math.Abs(e.MaxSampleValues[0]), 
+                                   e.MaxSampleValues.Length > 1 ? Math.Abs(e.MaxSampleValues[1]) : 0);
+
+        // Distribute the amplitude across bands with some variation
+        for (int i = 0; i < bandsCount; i++)
+        {
+            // Create a simple frequency-like distribution
+            float bandValue = maxSample * (float)Math.Pow(0.9, i / 8.0);
+            // Smooth the transition
+            spectrumData[i] = spectrumData[i] * 0.7f + bandValue * 0.3f;
+        }
+    }
+
+    private void GenerateSpectrumData()
+    {
+        // Spectrum data is now updated via OnStreamVolume event handler
+        // This method is kept for compatibility but does nothing
+    }
+
+    private void toggleVisualizationToolStripMenuItem_Click(object sender, EventArgs e)
+    {
+        isVisualizationEnabled = !isVisualizationEnabled;
+
+        if (sender is ToolStripMenuItem menuItem)
+        {
+            menuItem.Checked = isVisualizationEnabled;
+            menuItem.Text = isVisualizationEnabled ? "✓ Visualization" : "Visualization";
+        }
+
+        if (this.Controls.Find("panelVisualization", true).FirstOrDefault() is Panel vizPanel)
+        {
+            vizPanel.Visible = isVisualizationEnabled;
+        }
+
+        if (isVisualizationEnabled && isPlaying)
+        {
+            visualizationTimer.Start();
+        }
+        else
+        {
+            visualizationTimer.Stop();
+        }
+    }
+    #endregion
+
+    #region Normalization
+    private float GetOrCalculatePeakLevel(string filePath)
+    {
+        // Check if we already have the peak level cached
+        if (trackPeakLevels.ContainsKey(filePath))
+        {
+            return trackPeakLevels[filePath];
+        }
+
+        // Calculate peak level
+        float peakLevel = CalculatePeakLevel(filePath);
+        trackPeakLevels[filePath] = peakLevel;
+        return peakLevel;
+    }
+
+    private float CalculatePeakLevel(string filePath)
+    {
+        try
+        {
+            string extension = Path.GetExtension(filePath).ToLowerInvariant();
+            ISampleProvider sampleProvider;
+            IDisposable readerToDispose;
+
+            if (extension == ".ogg")
+            {
+                var vorbisReader = new VorbisWaveReader(filePath);
+                sampleProvider = vorbisReader.ToSampleProvider();
+                readerToDispose = vorbisReader;
+            }
+            else
+            {
+                var reader = new AudioFileReader(filePath);
+                sampleProvider = reader;
+                readerToDispose = reader;
+            }
+
+            using (readerToDispose)
+            {
+                float[] buffer = new float[sampleProvider.WaveFormat.SampleRate * 10]; // 10 seconds at a time
+                float maxPeak = 0;
+                int samplesRead;
+
+                while ((samplesRead = sampleProvider.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    for (int i = 0; i < samplesRead; i++)
+                    {
+                        float abs = Math.Abs(buffer[i]);
+                        if (abs > maxPeak)
+                        {
+                            maxPeak = abs;
+                        }
+                    }
+
+                    // If we found a peak close to 1.0, we can stop early
+                    if (maxPeak >= 0.99f)
+                        break;
+                }
+
+                return maxPeak;
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Error calculating peak level: {ex.Message}");
+            return 1.0f; // Return 1.0 to avoid amplification on error
+        }
+    }
+
+    private void toggleNormalizationToolStripMenuItem_Click(object sender, EventArgs e)
+    {
+        isNormalizationEnabled = !isNormalizationEnabled;
+
+        if (sender is ToolStripMenuItem menuItem)
+        {
+            menuItem.Checked = isNormalizationEnabled;
+            menuItem.Text = isNormalizationEnabled ? "✓ Volume Normalization" : "Volume Normalization";
+        }
+
+        // If currently playing, restart the track to apply normalization
+        if (isPlaying && currentTrackIndex >= 0 && currentTrackIndex < playlist.Count)
+        {
+            bool wasPaused = isPaused;
+            TimeSpan currentPosition = audioFileReader?.CurrentTime ?? TimeSpan.Zero;
+            string currentFile = playlist[currentTrackIndex];
+
+            PlayTrack(currentFile);
+
+            if (audioFileReader != null)
+            {
+                try
+                {
+                    audioFileReader.CurrentTime = currentPosition;
+                    if (wasPaused && waveOutDevice != null)
+                    {
+                        waveOutDevice.Pause();
+                        isPaused = true;
+                        progressTimer.Stop();
+                    }
+                }
+                catch { }
+            }
+        }
+    }
+    #endregion
+
     #region Repeat Support
     private void CycleRepeatMode()
     {
@@ -1895,7 +2447,7 @@ public partial class Form1 : Form
         }
     }
 
-    private ToolStripMenuItem FindMenuItem(ToolStripItemCollection items, string name)
+    private ToolStripMenuItem? FindMenuItem(ToolStripItemCollection items, string name)
     {
         foreach (ToolStripItem item in items)
         {
@@ -1935,6 +2487,304 @@ public partial class Form1 : Form
     private void repeatToolStripMenuItem_Click(object sender, EventArgs e)
     {
         CycleRepeatMode();
+    }
+    #endregion
+
+    #region Peak Level Cache Management
+    private void LoadPeakLevelCache()
+    {
+        try
+        {
+            if (!File.Exists(PeakLevelCacheFile))
+                return;
+
+            var doc = XDocument.Load(PeakLevelCacheFile);
+            trackPeakLevels.Clear();
+
+            foreach (var element in doc.Root?.Elements("Track") ?? Enumerable.Empty<XElement>())
+            {
+                string? path = element.Attribute("Path")?.Value;
+                string? peakStr = element.Attribute("Peak")?.Value;
+
+                if (!string.IsNullOrEmpty(path) && float.TryParse(peakStr, out float peak))
+                {
+                    trackPeakLevels[path] = peak;
+                }
+            }
+
+            System.Diagnostics.Debug.WriteLine($"Loaded {trackPeakLevels.Count} peak level(s) from cache");
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Error loading peak level cache: {ex.Message}");
+        }
+    }
+
+    private void SavePeakLevelCache()
+    {
+        try
+        {
+            string? directory = Path.GetDirectoryName(PeakLevelCacheFile);
+            if (directory != null && !Directory.Exists(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            var doc = new XDocument(
+                new XElement("PeakLevels",
+                    trackPeakLevels.Select(kvp =>
+                        new XElement("Track",
+                            new XAttribute("Path", kvp.Key),
+                            new XAttribute("Peak", kvp.Value)))));
+
+            doc.Save(PeakLevelCacheFile);
+            System.Diagnostics.Debug.WriteLine($"Saved {trackPeakLevels.Count} peak level(s) to cache");
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Error saving peak level cache: {ex.Message}");
+        }
+    }
+    #endregion
+
+    #region Background Normalization Analysis
+    private void AnalyzePlaylistInBackground()
+    {
+        if (normalizationAnalyzer.IsBusy)
+        {
+            normalizationAnalyzer.CancelAsync();
+            return;
+        }
+
+        analyzedTracksCount = 0;
+        normalizationAnalyzer.RunWorkerAsync();
+    }
+
+    private void NormalizationAnalyzer_DoWork(object? sender, DoWorkEventArgs e)
+    {
+        var worker = sender as BackgroundWorker;
+        if (worker == null)
+            return;
+
+        int tracksToAnalyze = 0;
+
+        // Count tracks that need analysis
+        foreach (var track in playlist)
+        {
+            if (!trackPeakLevels.ContainsKey(track))
+            {
+                tracksToAnalyze++;
+            }
+        }
+
+        if (tracksToAnalyze == 0)
+        {
+            System.Diagnostics.Debug.WriteLine("All tracks already analyzed");
+            return;
+        }
+
+        System.Diagnostics.Debug.WriteLine($"Starting background analysis of {tracksToAnalyze} track(s)");
+
+        int currentTrack = 0;
+        foreach (var track in playlist.ToList()) // ToList to avoid collection modified exception
+        {
+            if (worker.CancellationPending)
+            {
+                e.Cancel = true;
+                return;
+            }
+
+            if (!trackPeakLevels.ContainsKey(track))
+            {
+                try
+                {
+                    float peakLevel = CalculatePeakLevel(track);
+                    trackPeakLevels[track] = peakLevel;
+                    currentTrack++;
+
+                    int progress = (int)((currentTrack / (float)tracksToAnalyze) * 100);
+                    worker.ReportProgress(progress, track);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"Error analyzing {track}: {ex.Message}");
+                }
+            }
+        }
+    }
+
+    private void NormalizationAnalyzer_ProgressChanged(object? sender, ProgressChangedEventArgs e)
+    {
+        analyzedTracksCount++;
+        string? trackName = e.UserState as string;
+        if (!string.IsNullOrEmpty(trackName))
+        {
+            System.Diagnostics.Debug.WriteLine($"Analyzed ({e.ProgressPercentage}%): {Path.GetFileName(trackName)}");
+        }
+    }
+
+    private void NormalizationAnalyzer_Completed(object? sender, RunWorkerCompletedEventArgs e)
+    {
+        if (e.Cancelled)
+        {
+            System.Diagnostics.Debug.WriteLine("Background analysis cancelled");
+        }
+        else if (e.Error != null)
+        {
+            System.Diagnostics.Debug.WriteLine($"Background analysis error: {e.Error.Message}");
+        }
+        else
+        {
+            System.Diagnostics.Debug.WriteLine($"Background analysis completed: {analyzedTracksCount} track(s) analyzed");
+            SavePeakLevelCache();
+        }
+    }
+
+    private void StartBackgroundAnalysisIfEnabled()
+    {
+        if (isNormalizationEnabled && playlist.Count > 0)
+        {
+            AnalyzePlaylistInBackground();
+        }
+    }
+    #endregion
+
+    #region Visualization Color Customization
+    private void customizeVisualizationColorsToolStripMenuItem_Click(object sender, EventArgs e)
+    {
+        using var colorForm = new Form
+        {
+            Text = "Customize Visualization Colors",
+            Size = new Size(400, 250),
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            MaximizeBox = false,
+            MinimizeBox = false
+        };
+
+        var lblStart = new Label
+        {
+            Text = "Start Color (Top):",
+            Location = new Point(20, 20),
+            AutoSize = true
+        };
+
+        var btnStartColor = new Button
+        {
+            Text = "Select Color",
+            Location = new Point(150, 15),
+            Size = new Size(100, 30),
+            BackColor = visualizationColorStart
+        };
+
+        var lblEnd = new Label
+        {
+            Text = "End Color (Bottom):",
+            Location = new Point(20, 70),
+            AutoSize = true
+        };
+
+        var btnEndColor = new Button
+        {
+            Text = "Select Color",
+            Location = new Point(150, 65),
+            Size = new Size(100, 30),
+            BackColor = visualizationColorEnd
+        };
+
+        var btnPreset1 = new Button
+        {
+            Text = "Green to Red",
+            Location = new Point(20, 120),
+            Size = new Size(100, 30)
+        };
+
+        var btnPreset2 = new Button
+        {
+            Text = "Blue to Purple",
+            Location = new Point(130, 120),
+            Size = new Size(100, 30)
+        };
+
+        var btnPreset3 = new Button
+        {
+            Text = "Cyan to Yellow",
+            Location = new Point(240, 120),
+            Size = new Size(100, 30)
+        };
+
+        var btnOk = new Button
+        {
+            Text = "OK",
+            DialogResult = DialogResult.OK,
+            Location = new Point(180, 170),
+            Size = new Size(80, 30)
+        };
+
+        var btnCancel = new Button
+        {
+            Text = "Cancel",
+            DialogResult = DialogResult.Cancel,
+            Location = new Point(270, 170),
+            Size = new Size(80, 30)
+        };
+
+        btnStartColor.Click += (s, ev) =>
+        {
+            using var colorDialog = new ColorDialog { Color = visualizationColorStart };
+            if (colorDialog.ShowDialog() == DialogResult.OK)
+            {
+                visualizationColorStart = colorDialog.Color;
+                btnStartColor.BackColor = visualizationColorStart;
+            }
+        };
+
+        btnEndColor.Click += (s, ev) =>
+        {
+            using var colorDialog = new ColorDialog { Color = visualizationColorEnd };
+            if (colorDialog.ShowDialog() == DialogResult.OK)
+            {
+                visualizationColorEnd = colorDialog.Color;
+                btnEndColor.BackColor = visualizationColorEnd;
+            }
+        };
+
+        btnPreset1.Click += (s, ev) =>
+        {
+            visualizationColorStart = Color.FromArgb(0, 255, 0);
+            visualizationColorEnd = Color.FromArgb(255, 0, 0);
+            btnStartColor.BackColor = visualizationColorStart;
+            btnEndColor.BackColor = visualizationColorEnd;
+        };
+
+        btnPreset2.Click += (s, ev) =>
+        {
+            visualizationColorStart = Color.FromArgb(0, 120, 255);
+            visualizationColorEnd = Color.FromArgb(180, 0, 255);
+            btnStartColor.BackColor = visualizationColorStart;
+            btnEndColor.BackColor = visualizationColorEnd;
+        };
+
+        btnPreset3.Click += (s, ev) =>
+        {
+            visualizationColorStart = Color.FromArgb(0, 255, 255);
+            visualizationColorEnd = Color.FromArgb(255, 255, 0);
+            btnStartColor.BackColor = visualizationColorStart;
+            btnEndColor.BackColor = visualizationColorEnd;
+        };
+
+        colorForm.Controls.AddRange(new Control[] { lblStart, btnStartColor, lblEnd, btnEndColor, btnPreset1, btnPreset2, btnPreset3, btnOk, btnCancel });
+        colorForm.AcceptButton = btnOk;
+        colorForm.CancelButton = btnCancel;
+
+        if (colorForm.ShowDialog() == DialogResult.OK)
+        {
+            SaveOptions();
+            if (this.Controls.Find("panelVisualization", true).FirstOrDefault() is Panel vizPanel)
+            {
+                vizPanel.Invalidate();
+            }
+        }
     }
     #endregion
 }

@@ -41,30 +41,40 @@
             trackBarVolume = new TrackBar();
             btnMute = new Button();
             menuStrip1 = new MenuStrip();
-            fileToolStripMenuItem = new ToolStripMenuItem();
             toolStripMenuItem1 = new ToolStripMenuItem();
             playADirectoryToolStripMenuItem = new ToolStripMenuItem();
             playFilesToolStripMenuItem = new ToolStripMenuItem();
             clearToolStripMenuItem = new ToolStripMenuItem();
             loadToolStripMenuItem = new ToolStripMenuItem();
             removeToolStripMenuItem = new ToolStripMenuItem();
+            repeatToolStripMenuItem = new ToolStripMenuItem();
             saveToolStripMenuItem = new ToolStripMenuItem();
+            shuffleToolStripMenuItem = new ToolStripMenuItem();
             speakTrackNToolStripMenuItem = new ToolStripMenuItem();
             favoritesToolStripMenuItem = new ToolStripMenuItem();
             editFavsToolStripMenuItem = new ToolStripMenuItem();
             helpToolStripMenuItem = new ToolStripMenuItem();
             keyboardShortcutsToolStripMenuItem = new ToolStripMenuItem();
+            viewToolStripMenuItem = new ToolStripMenuItem();
+            toggleVisualizationToolStripMenuItem = new ToolStripMenuItem();
+            toggleNormalizationToolStripMenuItem = new ToolStripMenuItem();
+            customizeVisualizationColorsToolStripMenuItem = new ToolStripMenuItem();
             progressBarPosition = new ProgressBar();
             lblTimeElapsed = new Label();
             lblTimeRemaining = new Label();
             PlayDirectoryFB = new FolderBrowserDialog();
             PlayFilesOFD = new OpenFileDialog();
             numericUpDownCrossfade = new NumericUpDown();
-            shuffleToolStripMenuItem = new ToolStripMenuItem();
-            repeatToolStripMenuItem = new ToolStripMenuItem();
+            panelVisualization = new Panel();
+            trackBarSpeed = new TrackBar();
+            lblSpeed = new Label();
+            btnResetSpeed = new Button();
+            lblCrossfade = new Label();
+            lblVolume = new Label();
             ((System.ComponentModel.ISupportInitialize)trackBarVolume).BeginInit();
             menuStrip1.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)numericUpDownCrossfade).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)trackBarSpeed).BeginInit();
             SuspendLayout();
             // 
             // listBoxPlaylist
@@ -75,7 +85,7 @@
             listBoxPlaylist.Location = new Point(12, 179);
             listBoxPlaylist.Margin = new Padding(3, 4, 3, 4);
             listBoxPlaylist.Name = "listBoxPlaylist";
-            listBoxPlaylist.Size = new Size(955, 300);
+            listBoxPlaylist.Size = new Size(955, 200);
             listBoxPlaylist.TabIndex = 5;
             listBoxPlaylist.DragDrop += listBoxPlaylist_DragDrop;
             listBoxPlaylist.DragEnter += listBoxPlaylist_DragEnter;
@@ -85,7 +95,7 @@
             // 
             btnPlay.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             btnPlay.ForeColor = Color.Red;
-            btnPlay.Location = new Point(12, 536);
+            btnPlay.Location = new Point(128, 513);
             btnPlay.Margin = new Padding(3, 4, 3, 4);
             btnPlay.Name = "btnPlay";
             btnPlay.Size = new Size(100, 64);
@@ -98,10 +108,10 @@
             // 
             btnPause.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             btnPause.ForeColor = Color.Red;
-            btnPause.Location = new Point(118, 536);
+            btnPause.Location = new Point(234, 513);
             btnPause.Margin = new Padding(3, 4, 3, 4);
             btnPause.Name = "btnPause";
-            btnPause.Size = new Size(120, 64);
+            btnPause.Size = new Size(100, 64);
             btnPause.TabIndex = 7;
             btnPause.Text = "⏸";
             btnPause.UseVisualStyleBackColor = true;
@@ -111,10 +121,10 @@
             // 
             btnStop.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             btnStop.ForeColor = Color.Red;
-            btnStop.Location = new Point(244, 536);
+            btnStop.Location = new Point(340, 513);
             btnStop.Margin = new Padding(3, 4, 3, 4);
             btnStop.Name = "btnStop";
-            btnStop.Size = new Size(110, 64);
+            btnStop.Size = new Size(100, 64);
             btnStop.TabIndex = 8;
             btnStop.Text = "⏹";
             btnStop.UseVisualStyleBackColor = true;
@@ -124,10 +134,10 @@
             // 
             btnNext.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             btnNext.ForeColor = Color.Red;
-            btnNext.Location = new Point(476, 536);
+            btnNext.Location = new Point(552, 513);
             btnNext.Margin = new Padding(3, 4, 3, 4);
             btnNext.Name = "btnNext";
-            btnNext.Size = new Size(110, 64);
+            btnNext.Size = new Size(100, 64);
             btnNext.TabIndex = 10;
             btnNext.Text = "⏭";
             btnNext.UseVisualStyleBackColor = true;
@@ -137,10 +147,10 @@
             // 
             btnPrevious.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             btnPrevious.ForeColor = Color.Red;
-            btnPrevious.Location = new Point(360, 536);
+            btnPrevious.Location = new Point(446, 513);
             btnPrevious.Margin = new Padding(3, 4, 3, 4);
             btnPrevious.Name = "btnPrevious";
-            btnPrevious.Size = new Size(110, 64);
+            btnPrevious.Size = new Size(100, 64);
             btnPrevious.TabIndex = 9;
             btnPrevious.Text = "⏮";
             btnPrevious.UseVisualStyleBackColor = true;
@@ -159,7 +169,7 @@
             // trackBarVolume
             // 
             trackBarVolume.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
-            trackBarVolume.Location = new Point(733, 507);
+            trackBarVolume.Location = new Point(733, 580);
             trackBarVolume.Margin = new Padding(3, 4, 3, 4);
             trackBarVolume.Maximum = 100;
             trackBarVolume.Name = "trackBarVolume";
@@ -173,10 +183,10 @@
             // 
             btnMute.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             btnMute.ForeColor = Color.Red;
-            btnMute.Location = new Point(592, 536);
+            btnMute.Location = new Point(658, 513);
             btnMute.Margin = new Padding(3, 4, 3, 4);
             btnMute.Name = "btnMute";
-            btnMute.Size = new Size(110, 64);
+            btnMute.Size = new Size(100, 64);
             btnMute.TabIndex = 12;
             btnMute.Text = "🔊";
             btnMute.UseVisualStyleBackColor = true;
@@ -184,19 +194,13 @@
             // 
             // menuStrip1
             // 
-            menuStrip1.Items.AddRange(new ToolStripItem[] { fileToolStripMenuItem, toolStripMenuItem1, favoritesToolStripMenuItem, helpToolStripMenuItem });
+            menuStrip1.Items.AddRange(new ToolStripItem[] { toolStripMenuItem1, favoritesToolStripMenuItem, viewToolStripMenuItem, helpToolStripMenuItem });
             menuStrip1.Location = new Point(0, 0);
             menuStrip1.Name = "menuStrip1";
             menuStrip1.Padding = new Padding(6, 3, 0, 3);
             menuStrip1.Size = new Size(979, 47);
             menuStrip1.TabIndex = 0;
             menuStrip1.Text = "menuStrip1";
-            // 
-            // fileToolStripMenuItem
-            // 
-            fileToolStripMenuItem.Name = "fileToolStripMenuItem";
-            fileToolStripMenuItem.Size = new Size(70, 41);
-            fileToolStripMenuItem.Text = "&File";
             // 
             // toolStripMenuItem1
             // 
@@ -240,10 +244,18 @@
             // removeToolStripMenuItem
             // 
             removeToolStripMenuItem.Name = "removeToolStripMenuItem";
-            removeToolStripMenuItem.ShortcutKeys = Keys.Control | Keys.R;
+            removeToolStripMenuItem.ShortcutKeys = Keys.Delete;
             removeToolStripMenuItem.Size = new Size(418, 42);
             removeToolStripMenuItem.Text = "&Remove";
             removeToolStripMenuItem.Click += removeToolStripMenuItem_Click;
+            // 
+            // repeatToolStripMenuItem
+            // 
+            repeatToolStripMenuItem.Name = "repeatToolStripMenuItem";
+            repeatToolStripMenuItem.ShortcutKeys = Keys.Control | Keys.R;
+            repeatToolStripMenuItem.Size = new Size(418, 42);
+            repeatToolStripMenuItem.Text = "Re&peat";
+            repeatToolStripMenuItem.Click += repeatToolStripMenuItem_Click;
             // 
             // saveToolStripMenuItem
             // 
@@ -252,6 +264,14 @@
             saveToolStripMenuItem.Size = new Size(418, 42);
             saveToolStripMenuItem.Text = "&Save...";
             saveToolStripMenuItem.Click += saveToolStripMenuItem_Click;
+            // 
+            // shuffleToolStripMenuItem
+            // 
+            shuffleToolStripMenuItem.Name = "shuffleToolStripMenuItem";
+            shuffleToolStripMenuItem.ShortcutKeys = Keys.Control | Keys.H;
+            shuffleToolStripMenuItem.Size = new Size(418, 42);
+            shuffleToolStripMenuItem.Text = "S&huffle";
+            shuffleToolStripMenuItem.Click += shuffleToolStripMenuItem_Click;
             // 
             // speakTrackNToolStripMenuItem
             // 
@@ -275,6 +295,36 @@
             editFavsToolStripMenuItem.Size = new Size(306, 42);
             editFavsToolStripMenuItem.Text = "&Edit Favs...";
             editFavsToolStripMenuItem.Click += editFavsToolStripMenuItem_Click;
+            // 
+            // viewToolStripMenuItem
+            // 
+            viewToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { toggleVisualizationToolStripMenuItem, toggleNormalizationToolStripMenuItem, customizeVisualizationColorsToolStripMenuItem });
+            viewToolStripMenuItem.Name = "viewToolStripMenuItem";
+            viewToolStripMenuItem.Size = new Size(87, 41);
+            viewToolStripMenuItem.Text = "&View";
+            // 
+            // toggleVisualizationToolStripMenuItem
+            // 
+            toggleVisualizationToolStripMenuItem.Checked = true;
+            toggleVisualizationToolStripMenuItem.CheckState = CheckState.Checked;
+            toggleVisualizationToolStripMenuItem.Name = "toggleVisualizationToolStripMenuItem";
+            toggleVisualizationToolStripMenuItem.Size = new Size(450, 42);
+            toggleVisualizationToolStripMenuItem.Text = "✓ &Visualization";
+            toggleVisualizationToolStripMenuItem.Click += toggleVisualizationToolStripMenuItem_Click;
+            // 
+            // toggleNormalizationToolStripMenuItem
+            // 
+            toggleNormalizationToolStripMenuItem.Name = "toggleNormalizationToolStripMenuItem";
+            toggleNormalizationToolStripMenuItem.Size = new Size(450, 42);
+            toggleNormalizationToolStripMenuItem.Text = "Volume &Normalization";
+            toggleNormalizationToolStripMenuItem.Click += toggleNormalizationToolStripMenuItem_Click;
+            // 
+            // customizeVisualizationColorsToolStripMenuItem
+            // 
+            customizeVisualizationColorsToolStripMenuItem.Name = "customizeVisualizationColorsToolStripMenuItem";
+            customizeVisualizationColorsToolStripMenuItem.Size = new Size(450, 42);
+            customizeVisualizationColorsToolStripMenuItem.Text = "&Customize Visualization Colors...";
+            customizeVisualizationColorsToolStripMenuItem.Click += customizeVisualizationColorsToolStripMenuItem_Click;
             // 
             // helpToolStripMenuItem
             // 
@@ -314,6 +364,7 @@
             // 
             lblTimeRemaining.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             lblTimeRemaining.AutoSize = true;
+            lblTimeRemaining.ForeColor = SystemColors.ControlText;
             lblTimeRemaining.Location = new Point(884, 93);
             lblTimeRemaining.Name = "lblTimeRemaining";
             lblTimeRemaining.Size = new Size(83, 37);
@@ -334,38 +385,95 @@
             // 
             // numericUpDownCrossfade
             // 
-            numericUpDownCrossfade.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            numericUpDownCrossfade.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             numericUpDownCrossfade.DecimalPlaces = 1;
             numericUpDownCrossfade.Increment = new decimal(new int[] { 1, 0, 0, 65536 });
-            numericUpDownCrossfade.Location = new Point(844, 560);
+            numericUpDownCrossfade.Location = new Point(869, 580);
             numericUpDownCrossfade.Margin = new Padding(3, 4, 3, 4);
             numericUpDownCrossfade.Maximum = new decimal(new int[] { 10, 0, 0, 0 });
             numericUpDownCrossfade.Name = "numericUpDownCrossfade";
-            numericUpDownCrossfade.Size = new Size(120, 43);
+            numericUpDownCrossfade.Size = new Size(95, 43);
             numericUpDownCrossfade.TabIndex = 17;
             numericUpDownCrossfade.ValueChanged += numericUpDownCrossfade_ValueChanged;
             // 
-            // shuffleToolStripMenuItem
+            // panelVisualization
             // 
-            shuffleToolStripMenuItem.Name = "shuffleToolStripMenuItem";
-            shuffleToolStripMenuItem.Size = new Size(418, 42);
-            shuffleToolStripMenuItem.Text = "S&huffle";
-            shuffleToolStripMenuItem.Click += shuffleToolStripMenuItem_Click;
+            panelVisualization.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            panelVisualization.BackColor = Color.FromArgb(32, 32, 32);
+            panelVisualization.BorderStyle = BorderStyle.FixedSingle;
+            panelVisualization.Location = new Point(12, 387);
+            panelVisualization.Name = "panelVisualization";
+            panelVisualization.Size = new Size(952, 120);
+            panelVisualization.TabIndex = 18;
+            panelVisualization.Paint += PanelVisualization_Paint;
             // 
-            // repeatToolStripMenuItem
+            // trackBarSpeed
             // 
-            repeatToolStripMenuItem.Name = "repeatToolStripMenuItem";
-            repeatToolStripMenuItem.Size = new Size(418, 42);
-            repeatToolStripMenuItem.Text = "Re&peat";
-            repeatToolStripMenuItem.Click += this.repeatToolStripMenuItem_Click;
+            trackBarSpeed.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            trackBarSpeed.Location = new Point(733, 513);
+            trackBarSpeed.Maximum = 200;
+            trackBarSpeed.Minimum = 50;
+            trackBarSpeed.Name = "trackBarSpeed";
+            trackBarSpeed.Size = new Size(150, 45);
+            trackBarSpeed.TabIndex = 19;
+            trackBarSpeed.TickFrequency = 10;
+            trackBarSpeed.Value = 100;
+            trackBarSpeed.Scroll += trackBarSpeed_Scroll;
+            // 
+            // lblSpeed
+            // 
+            lblSpeed.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            lblSpeed.AutoSize = true;
+            lblSpeed.Location = new Point(889, 521);
+            lblSpeed.Name = "lblSpeed";
+            lblSpeed.Size = new Size(75, 37);
+            lblSpeed.TabIndex = 20;
+            lblSpeed.Text = "1.00x";
+            // 
+            // btnResetSpeed
+            // 
+            btnResetSpeed.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            btnResetSpeed.Location = new Point(12, 513);
+            btnResetSpeed.Name = "btnResetSpeed";
+            btnResetSpeed.Size = new Size(110, 64);
+            btnResetSpeed.TabIndex = 21;
+            btnResetSpeed.Text = "Reset Speed";
+            btnResetSpeed.UseVisualStyleBackColor = true;
+            btnResetSpeed.Click += btnResetSpeed_Click;
+            // 
+            // lblCrossfade
+            // 
+            lblCrossfade.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            lblCrossfade.AutoSize = true;
+            lblCrossfade.Location = new Point(733, 580);
+            lblCrossfade.Name = "lblCrossfade";
+            lblCrossfade.Size = new Size(130, 37);
+            lblCrossfade.TabIndex = 22;
+            lblCrossfade.Text = "Crossfade:";
+            // 
+            // lblVolume
+            // 
+            lblVolume.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            lblVolume.AutoSize = true;
+            lblVolume.Location = new Point(733, 621);
+            lblVolume.Name = "lblVolume";
+            lblVolume.Size = new Size(104, 37);
+            lblVolume.TabIndex = 23;
+            lblVolume.Text = "Volume";
             // 
             // Form1
             // 
             AllowDrop = true;
             AutoScaleDimensions = new SizeF(15F, 37F);
             AutoScaleMode = AutoScaleMode.Font;
-            BackColor = SystemColors.MenuText;
-            ClientSize = new Size(979, 616);
+            BackColor = Color.Indigo;
+            ClientSize = new Size(979, 660);
+            Controls.Add(lblVolume);
+            Controls.Add(lblCrossfade);
+            Controls.Add(btnResetSpeed);
+            Controls.Add(lblSpeed);
+            Controls.Add(trackBarSpeed);
+            Controls.Add(panelVisualization);
             Controls.Add(numericUpDownCrossfade);
             Controls.Add(btnMute);
             Controls.Add(lblTimeRemaining);
@@ -382,7 +490,7 @@
             Controls.Add(menuStrip1);
             MainMenuStrip = menuStrip1;
             Margin = new Padding(3, 4, 3, 4);
-            MinimumSize = new Size(650, 495);
+            MinimumSize = new Size(650, 600);
             Name = "Form1";
             Text = "MicroWAV";
             DragDrop += Form1_DragDrop;
@@ -391,6 +499,7 @@
             menuStrip1.ResumeLayout(false);
             menuStrip1.PerformLayout();
             ((System.ComponentModel.ISupportInitialize)numericUpDownCrossfade).EndInit();
+            ((System.ComponentModel.ISupportInitialize)trackBarSpeed).EndInit();
             ResumeLayout(false);
             PerformLayout();
         }
@@ -425,8 +534,17 @@
         private ToolStripMenuItem removeToolStripMenuItem;
         private ToolStripMenuItem saveToolStripMenuItem;
         private NumericUpDown numericUpDownCrossfade;
-        private ToolStripMenuItem fileToolStripMenuItem;
         private ToolStripMenuItem shuffleToolStripMenuItem;
         private ToolStripMenuItem repeatToolStripMenuItem;
+        private Panel panelVisualization;
+        private ToolStripMenuItem viewToolStripMenuItem;
+        private ToolStripMenuItem toggleVisualizationToolStripMenuItem;
+        private ToolStripMenuItem toggleNormalizationToolStripMenuItem;
+        private ToolStripMenuItem customizeVisualizationColorsToolStripMenuItem;
+        private TrackBar trackBarSpeed;
+        private Label lblSpeed;
+        private Button btnResetSpeed;
+        private Label lblCrossfade;
+        private Label lblVolume;
     }
 }
