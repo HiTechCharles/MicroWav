@@ -16,6 +16,8 @@ public partial class Form1 : Form
     private static readonly string AppDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "MicroWAV");
     private static readonly string OptionsFile = Path.Combine(AppDirectory, "options.txt");
     private static readonly string FavoritesFilePath = Path.Combine(AppDirectory, "favorites.txt");
+    private static readonly string PlaylistDirectory = Path.Combine(AppDirectory, "Playlists");
+    private static readonly string AutoSavePlaylistFile = Path.Combine(PlaylistDirectory, "autosave.m3u");
     private static readonly string[] AudioExtensions = { ".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".wma" };
 
     // Audio playback fields
@@ -38,6 +40,9 @@ public partial class Form1 : Form
 
     // Speech synthesis
     private readonly SpeechSynthesizer speechSynthesizer;
+
+    private int dragSourceIndex = -1;
+    private bool isReordering = false;
     #endregion
 
     #region Constructor
@@ -61,9 +66,17 @@ public partial class Form1 : Form
         };
 
         ApplyDarkMode();
+        InitializeDirectories();
         LoadOptions();
         LoadFavorites();
         PopulateFavoritesMenu();
+        
+        // Enable drag-drop reordering for playlist
+        listBoxPlaylist.MouseDown += listBoxPlaylist_MouseDown;
+        listBoxPlaylist.DragOver += listBoxPlaylist_DragOver;
+        
+        // Auto-load playlist
+        _ = AutoLoadPlaylistAsync();
     }
 
     private void SaveOptions()
@@ -579,7 +592,7 @@ public partial class Form1 : Form
             DefaultExt = DefaultPlaylistExtension,
             Title = "Load Playlist",
             CheckFileExists = true,
-            InitialDirectory = AppDirectory
+            InitialDirectory = PlaylistDirectory
         };
 
         if (openDialog.ShowDialog() == DialogResult.OK)
@@ -606,7 +619,7 @@ public partial class Form1 : Form
             DefaultExt = DefaultPlaylistExtension,
             Title = "Save Playlist",
             FileName = "playlist.m3u",
-            InitialDirectory = AppDirectory
+            InitialDirectory = PlaylistDirectory
         };
 
         if (saveDialog.ShowDialog() == DialogResult.OK)
@@ -713,6 +726,82 @@ public partial class Form1 : Form
         catch (Exception ex)
         {
             ShowError($"Error saving playlist: {ex.Message}", "Save Error");
+        }
+    }
+    #endregion
+
+    #region Auto Save/Load Playlist
+    private async Task AutoLoadPlaylistAsync()
+    {
+        if (File.Exists(AutoSavePlaylistFile))
+        {
+            try
+            {
+                var lines = await File.ReadAllLinesAsync(AutoSavePlaylistFile);
+                foreach (var line in lines)
+                {
+                    if (string.IsNullOrWhiteSpace(line) || line.StartsWith("#"))
+                        continue;
+
+                    string fullPath = line.Trim();
+                    if (!Path.IsPathRooted(fullPath))
+                    {
+                        fullPath = Path.GetFullPath(Path.Combine(AppDirectory, fullPath));
+                    }
+
+                    if (File.Exists(fullPath) && IsAudioFile(fullPath))
+                    {
+                        AddToPlaylist(fullPath);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Error auto-loading playlist: {ex.Message}");
+            }
+        }
+    }
+
+    private async Task AutoSavePlaylistAsync()
+    {
+        if (playlist.Count == 0)
+        {
+            // Delete auto-save file if playlist is empty
+            try
+            {
+                if (File.Exists(AutoSavePlaylistFile))
+                {
+                    File.Delete(AutoSavePlaylistFile);
+                }
+            }
+            catch { }
+            return;
+        }
+
+        try
+        {
+            string directory = Path.GetDirectoryName(AutoSavePlaylistFile);
+            if (!Directory.Exists(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            var lines = new List<string>
+            {
+                "#EXTM3U",
+                $"# MicroWAV Auto-Save - {DateTime.Now:yyyy-MM-dd HH:mm:ss}"
+            };
+
+            foreach (var track in playlist)
+            {
+                lines.Add(track);
+            }
+
+            await File.WriteAllLinesAsync(AutoSavePlaylistFile, lines);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Error auto-saving playlist: {ex.Message}");
         }
     }
     #endregion
@@ -1067,7 +1156,57 @@ public partial class Form1 : Form
 
     private void listBoxPlaylist_DragDrop(object sender, DragEventArgs e)
     {
-        Form1_DragDrop(sender, e);
+        // Handle internal reordering
+        if (isReordering && e.Data.GetDataPresent(typeof(string)))
+        {
+            Point clientPoint = listBoxPlaylist.PointToClient(new Point(e.X, e.Y));
+            int targetIndex = listBoxPlaylist.IndexFromPoint(clientPoint);
+
+            if (targetIndex != ListBox.NoMatches && dragSourceIndex != targetIndex)
+            {
+                // Store the item being moved
+                string displayName = listBoxPlaylist.Items[dragSourceIndex].ToString();
+                string filePath = playlist[dragSourceIndex];
+
+                // Remove from old position
+                playlist.RemoveAt(dragSourceIndex);
+                listBoxPlaylist.Items.RemoveAt(dragSourceIndex);
+
+                // Insert at new position
+                playlist.Insert(targetIndex, filePath);
+                listBoxPlaylist.Items.Insert(targetIndex, displayName);
+
+                // Update current track index if needed
+                if (currentTrackIndex == dragSourceIndex)
+                {
+                    currentTrackIndex = targetIndex;
+                }
+                else if (dragSourceIndex < currentTrackIndex && targetIndex >= currentTrackIndex)
+                {
+                    currentTrackIndex--;
+                }
+                else if (dragSourceIndex > currentTrackIndex && targetIndex <= currentTrackIndex)
+                {
+                    currentTrackIndex++;
+                }
+
+                // Select the moved item
+                listBoxPlaylist.SelectedIndex = targetIndex;
+
+                // Auto-save the reordered playlist
+                _ = AutoSavePlaylistAsync();
+            }
+
+            isReordering = false;
+            dragSourceIndex = -1;
+        }
+        // Handle external file drops
+        else if (e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            isReordering = false;
+            Form1_DragDrop(sender, e);
+            _ = AutoSavePlaylistAsync();
+        }
     }
 
     private void listBoxPlaylist_DoubleClick(object sender, EventArgs e)
@@ -1181,6 +1320,45 @@ public partial class Form1 : Form
 
             // Seek to the new position
             audioFileReader.CurrentTime = TimeSpan.FromSeconds(newPositionSeconds);
+        }
+    }
+    #endregion
+
+    #region Playlist Reordering
+    private void listBoxPlaylist_MouseDown(object sender, MouseEventArgs e)
+    {
+        if (listBoxPlaylist.Items.Count == 0)
+            return;
+
+        int index = listBoxPlaylist.IndexFromPoint(e.Location);
+        if (index != ListBox.NoMatches)
+        {
+            dragSourceIndex = index;
+            isReordering = true;
+            listBoxPlaylist.DoDragDrop(listBoxPlaylist.Items[index], DragDropEffects.Move);
+        }
+    }
+
+    private void listBoxPlaylist_DragOver(object sender, DragEventArgs e)
+    {
+        // Check if this is a reorder operation (internal drag)
+        if (isReordering && e.Data.GetDataPresent(typeof(string)))
+        {
+            e.Effect = DragDropEffects.Move;
+            
+            // Highlight drop position
+            Point clientPoint = listBoxPlaylist.PointToClient(new Point(e.X, e.Y));
+            int targetIndex = listBoxPlaylist.IndexFromPoint(clientPoint);
+            
+            if (targetIndex != ListBox.NoMatches)
+            {
+                listBoxPlaylist.SelectedIndex = targetIndex;
+            }
+        }
+        else if (e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            // External file drop
+            e.Effect = DragDropEffects.Copy;
         }
     }
     #endregion
@@ -1326,6 +1504,12 @@ public partial class Form1 : Form
         }
     }
     #endregion
+
+    private void InitializeDirectories()
+    {
+        Directory.CreateDirectory(AppDirectory);
+        Directory.CreateDirectory(PlaylistDirectory);
+    }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
