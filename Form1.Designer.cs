@@ -168,12 +168,12 @@
             // 
             // trackBarVolume
             // 
-            trackBarVolume.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
-            trackBarVolume.Location = new Point(733, 580);
+            trackBarVolume.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            trackBarVolume.Location = new Point(140, 620);
             trackBarVolume.Margin = new Padding(3, 4, 3, 4);
             trackBarVolume.Maximum = 100;
             trackBarVolume.Name = "trackBarVolume";
-            trackBarVolume.Size = new Size(231, 45);
+            trackBarVolume.Size = new Size(200, 45);
             trackBarVolume.TabIndex = 11;
             trackBarVolume.TickFrequency = 10;
             trackBarVolume.Value = 50;
@@ -385,10 +385,10 @@
             // 
             // numericUpDownCrossfade
             // 
-            numericUpDownCrossfade.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            numericUpDownCrossfade.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             numericUpDownCrossfade.DecimalPlaces = 1;
             numericUpDownCrossfade.Increment = new decimal(new int[] { 1, 0, 0, 65536 });
-            numericUpDownCrossfade.Location = new Point(869, 580);
+            numericUpDownCrossfade.Location = new Point(750, 620);
             numericUpDownCrossfade.Margin = new Padding(3, 4, 3, 4);
             numericUpDownCrossfade.Maximum = new decimal(new int[] { 10, 0, 0, 0 });
             numericUpDownCrossfade.Name = "numericUpDownCrossfade";
@@ -409,12 +409,12 @@
             // 
             // trackBarSpeed
             // 
-            trackBarSpeed.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
-            trackBarSpeed.Location = new Point(733, 513);
+            trackBarSpeed.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            trackBarSpeed.Location = new Point(440, 620);
             trackBarSpeed.Maximum = 200;
             trackBarSpeed.Minimum = 50;
             trackBarSpeed.Name = "trackBarSpeed";
-            trackBarSpeed.Size = new Size(150, 45);
+            trackBarSpeed.Size = new Size(200, 45);
             trackBarSpeed.TabIndex = 19;
             trackBarSpeed.TickFrequency = 10;
             trackBarSpeed.Value = 100;
@@ -422,13 +422,13 @@
             // 
             // lblSpeed
             // 
-            lblSpeed.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            lblSpeed.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             lblSpeed.AutoSize = true;
-            lblSpeed.Location = new Point(889, 521);
+            lblSpeed.Location = new Point(350, 625);
             lblSpeed.Name = "lblSpeed";
             lblSpeed.Size = new Size(75, 37);
             lblSpeed.TabIndex = 20;
-            lblSpeed.Text = "1.00x";
+            lblSpeed.Text = "Speed:";
             // 
             // btnResetSpeed
             // 
@@ -443,23 +443,23 @@
             // 
             // lblCrossfade
             // 
-            lblCrossfade.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            lblCrossfade.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             lblCrossfade.AutoSize = true;
-            lblCrossfade.Location = new Point(733, 580);
+            lblCrossfade.Location = new Point(646, 625);
             lblCrossfade.Name = "lblCrossfade";
-            lblCrossfade.Size = new Size(130, 37);
+            lblCrossfade.Size = new Size(98, 37);
             lblCrossfade.TabIndex = 22;
-            lblCrossfade.Text = "Crossfade:";
+            lblCrossfade.Text = "X-Fade:";
             // 
             // lblVolume
             // 
-            lblVolume.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            lblVolume.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             lblVolume.AutoSize = true;
-            lblVolume.Location = new Point(733, 621);
+            lblVolume.Location = new Point(12, 625);
             lblVolume.Name = "lblVolume";
-            lblVolume.Size = new Size(104, 37);
+            lblVolume.Size = new Size(122, 37);
             lblVolume.TabIndex = 23;
-            lblVolume.Text = "Volume";
+            lblVolume.Text = "Volume:";
             // 
             // Form1
             // 
